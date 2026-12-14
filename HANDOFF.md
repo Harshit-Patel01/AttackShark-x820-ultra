@@ -1,89 +1,93 @@
-# HANDOFF — OpenKEY · configurador para Attack Shark X820 Ultra
+# HANDOFF — Harmony · configurator for the Attack Shark X820 Ultra
 
-> **Nombre actual: OpenKEY.** El paquete Python sigue llamándose `butler` para mantener la compatibilidad. Los lanzadores actuales son `OpenKEY.bat` y `OpenKEY (sin consola).vbs`; los antiguos quedan como accesos compatibles.
+> **Current name: Harmony.** The Python package is still called `butler` to keep compatibility. The current launchers are `Harmony.bat` and `Harmony (sin consola).vbs`; the old ones remain as compatible shortcuts.
 
-> **Iluminación:** hay una vista previa local aproximada de apagado, fijo, respiración, neón, ola y serpiente sobre la geometría del teclado, además de un preajuste local en el navegador. No escriben en el teclado hasta pulsar Aplicar. No se importaron comandos del proyecto OpenKeyboard para otros dispositivos.
+> **Lighting:** the local preview is approximate and covers **all** the firmware effects over the keyboard geometry, plus a segmented strip for the side light. They do not write to the keyboard on their own: every change to effect, color, brightness, speed or variant is sent instantly; a notice appears only if the write fails. Brightness goes from 0 to 4 (the firmware has no 5; the official driver clamps to 4 as well).
+>
+> **Dynamic effects:** Harmony only writes firmware effects; the frames of `Screen color` and `Music flow` are produced by the local `iot_manager` service of the official driver. On picking one, the UI writes the effect over HID and starts the matching feature in `iot_manager`; any other effect stops it. `Music flow` reacts to the PC audio and the **Variant** buttons choose Upright, Separate or Intersect (Intersect by default). Without the service, `Screen color` stays on a dim white frame and `Music flow` on static bars; the **Dynamic effects** card shows "Not connected" and the error.
+>
+> **`iot_manager`:** `butler/iot_manager.py` is a stdlib-only gRPC-Web client for the local service of the official driver (`127.0.0.1:6015`, header `Origin: https://qmk.top`). Flow: `StartClientMonitoring` (open stream) → `session_id`, `AddDeviceFilter`, `ControlFeature(MUSIC_RHYTHM=0 | SCREEN_LIGHT=1, start)` and `ControlDeviceLight(devicePath, MUSIC=0 | SCREEN=1 | OTHER=2)`. The HTTP stream must stay open for as long as the session lives. Before writing configuration over HID (brightness, speed, color, side light) Harmony pauses the stream and resumes it when done. Full detail in `docs/PROTOCOL.md` §4.13.
 
-> **Color por tecla:** el editor lee 384 bytes con `0x8C`, y solo modifica posiciones visibles; compara la lectura original antes de escribir. El driver oficial escribe 378 bytes con `0x0C` en siete bloques (seis de 56 y uno de 42), no 384. Se verificó en hardware la escritura de Esc, la lectura posterior, la activación de `LightUserPicture` y la persistencia del mapa al cambiar de efecto; se restauraron el mapa completo y el efecto anterior. Tras desconectar y reconectar el USB, los 384 bytes y el modo de iluminación se conservaron idénticos. No se comprobó un apagado completo, pues el dispositivo puede tener alimentación por batería. Cerrar el driver oficial antes de aplicar.
+> **Per-key color:** the editor reads 384 bytes with `0x8C`, and only modifies visible positions; it compares the original read before writing. The official driver writes 378 bytes with `0x0C` in seven blocks (six of 56 and one of 42), not 384. Hardware verification covered the write of Esc, the read-back, the activation of `LightUserPicture` and the persistence of the map when changing effect; the full map and the previous effect were restored. After disconnecting and reconnecting USB, the 384 bytes and the lighting mode were preserved identically. A full power-off was not checked, since the device may run on battery. Close the official driver before applying.
 
-> **Traslado:** el proyecto se consolidó en este repositorio. El paquete Python conserva el nombre `butler` por compatibilidad. El servidor actual en `127.0.0.1:8737` ejecuta la versión empaquetada `dist\OpenKEY\OpenKEY.exe`; para desarrollar, cierra el exe y usa `python run.py`.
+> **Move:** the project was consolidated into this repository. The Python package keeps the name `butler` for compatibility. The current server on `127.0.0.1:8737` runs the packaged version `dist\Harmony\Harmony.exe`; to develop, close the exe and use `python run.py`.
 
-> **Actualización de fiabilidad:** la matriz se carga al abrir Teclas, se eliminaron consultas de estado duplicadas y el estado obtiene ID y versión USB con una sola respuesta. El gestor reintenta lecturas ante errores HID, pero no repite escrituras fallidas; estas pueden haber quedado aplicadas parcialmente. La matriz devuelve datos sin encabezado de comando; se comprueba su longitud. Pruebas con mocks: `python -m unittest discover -s tests -v`.
+> **Reliability update:** the matrix loads when Keys is opened, duplicate state queries were removed and the state gets the ID and USB version with a single response. The manager retries reads on HID errors, but does not repeat failed writes; these may have been applied partially. The matrix returns data without a command header; its length is checked. Tests with mocks: `python -m unittest discover -s tests -v`.
 
-> **Interfaz:** el panel de asignación permite buscar funciones por nombre o categoría y muestra el número de resultados. La lectura de teclas y las operaciones principales tienen estados de carga; las respuestas antiguas de perfil/capa se descartan. La vista previa de iluminación incluye un ajuste local de velocidad (0.25×–4×, guardado en `localStorage`) para calibrarla contra el teclado; no cambia lo que se envía. El valor calibrado para el X820 Ultra es 2.60× y quedó como default.
+> **Interface:** the assignment panel can search functions by name or category and shows the number of results. Key reads and the main operations have loading states; stale profile/layer responses are discarded. The lighting preview includes a local speed adjustment (0.25×–4×, saved in `localStorage`) to calibrate it against the keyboard; it does not change what is sent. The value calibrated for the X820 Ultra is 2.60× and it stayed as the default.
 
-> **Rueda:** en Teclas se dibuja una sola rueda y su panel permite seleccionar por separado giro izquierdo, pulsación y giro derecho; cada función conserva su índice de matriz.
+> **Wheel:** in Keys a single wheel is drawn and its panel allows selecting left turn, press and right turn separately; each function keeps its own matrix index.
 
-> **Interfaz:** `web/cobalto.css` contiene la base visual grafito/amarillo; `web/themes.css` añade los temas Cobalto (azul tinta y ámbar) y Mercurio (grafito y verde salvia). En Teclas, las pulsaciones con la ventana enfocada se resaltan localmente sin registrarse ni enviarse; se omiten campos de texto y combinaciones con modificadores y se respeta movimiento reducido. La fuente de la app es la del sistema para conservar el funcionamiento sin red.
+> **Interface:** `web/style.css` is the only stylesheet: cream paper `#fefceb`, ink `#1d1d1b`, green `#44ca8b` for active states, yellow `#fbeb4e` for macros and highlights, orange `#fe5a2d` for hover and red `#e94325` reserved for errors and destructive actions. `0px` corners, 1 px borders, dot grids, monospaced type for labels and a text animation that rolls letter by letter when the cursor passes over the navigation and the quick actions. The keyboard, screen and music stages stay in dark ink so the lighting reads like a photograph on paper. In Keys, presses while the window is focused are highlighted locally without being recorded or sent; text fields and combinations with modifiers are skipped and reduced motion is respected. The app font is the system font to keep it working without a network.
 
-> **Tema por defecto:** Grafito, con grises claros y amarillo inspirados en el teclado físico. Los desplegables conservan controles nativos y usan listas personalizadas cuando el navegador admite `base-select`; en otros navegadores el aspecto de la lista depende del sistema.
+> **Language and themes:** the interface is English-only and has a single cream-and-ink palette; there is no language or theme picker. Dropdowns keep native controls and use custom lists when the browser supports `base-select`; in other browsers the look of the list depends on the system.
 
-> **Diagnóstico de música (histórico):** en el teclado se leyó `LightMusicFollow2` con brillo 4 y byte de modo `0x04`; no reaccionaba a la música. En ese momento OpenKEY solo seleccionaba el modo y no capturaba audio; la implementación posterior se describe más abajo. El driver oficial tiene un `rhythm_service.exe` que expone datos de espectro para una visualización. Se corrigió la lectura de Dazzle para los modos de música (`0` activo, `4` desactivado) y se añadieron pruebas.
+> **Music diagnostics (historical):** on the keyboard `LightMusicFollow2` was read with brightness 4 and mode byte `0x04`; it did not react to music. At that time Harmony only selected the mode and did not capture audio; the later implementation is described further down. The official driver has a `rhythm_service.exe` that exposes spectrum data for a visualization. The Dazzle read for the music modes was fixed (`0` active, `4` disabled) and tests were added.
 
-> **Investigación posterior de música:** el usuario confirmó que «Music Follow» sí reacciona con el driver oficial. Este driver usa `rhythm_service.exe` para datos de espectro y una ruta de sincronización de iluminación que produce una imagen RGB de 21×6 y la envía con `sendSyncColor` (`0x0F`, trozos de hasta 56 bytes). La lectura real `0x8F` de este X820 Ultra devuelve `byte[11] == 1`, que el driver interpreta como soporte de sincronización por USB. Sigue sin verificarse si la opción «Music Follow» probada utiliza exactamente esa ruta y qué modo de iluminación requiere; en ese momento OpenKEY aún no capturaba audio. La implementación posterior se describe más abajo. Evitar escribir comandos de prueba mientras el driver oficial esté activo.
+> **Later music research:** the user confirmed that "Music Follow" does react with the official driver. This driver uses `rhythm_service.exe` for spectrum data and a lighting-sync path that produces a 21×6 RGB image and sends it with `sendSyncColor` (`0x0F`, chunks of up to 56 bytes). The real `0x8F` read of this X820 Ultra returns `byte[11] == 1`, which the driver interprets as support for USB sync. It is still not verified whether the "Music Follow" option that was tested uses exactly that path and which lighting mode it requires; at that time Harmony did not capture audio yet. The later implementation is described further down. Avoid writing test commands while the official driver is active.
 
-> **Música implementada:** `butler/audio.py` captura la salida predeterminada de Windows con WASAPI loopback, calcula una FFT de 1024 muestras y envía frames RGB de 21×6 con `0x0F` (7 paquetes de 56 bytes). Se verificó en hardware: el teclado reacciona a los frames. La función es **on-demand**: no hay hilo, captura ni tráfico HID cuando está detenida. Mientras está activa, la luz principal queda en `LightAlwaysOn` y los frames toman el control; al detener se restaura el efecto anterior. Medición real del proceso: ~8 % de un núcleo a 20 fps, ~6 % a 15 fps y ~11 % a 30 fps; la estimación de la UI es conservadora. La RAM extra es de ~4–5 MB. Al detener se envía un frame negro y se restaura la iluminación anterior. Limitación: solo salida predeterminada, sin selector de dispositivo. La tecla **Fn** tiene un LED rojo fijo de carga (no es RGB) y no se puede apagar desde software.
+> **Music (historical, removed):** `butler/audio.py` captured the Windows default output with WASAPI loopback, computed a 1024-sample FFT and sent 21×6 RGB frames with `0x0F` (7 packets of 56 bytes). Hardware verification showed that the keyboard reacts to the frames. It was removed at the user's decision: the app no longer captures audio or keeps streaming threads. The reactive "Water drop" wave (`butler/ripple.py`) met the same fate; it used `GetAsyncKeyState` and the same `0x0F`.
 
-> **GIF animado:** la pantalla acepta varios cuadros. El navegador decodifica el GIF con `ImageDecoder`, compone cada cuadro a 128×128, calcula el rectángulo común y envía un solo `0xA5` con `frameNum = N` seguido de `N` conjuntos de `0x25` con `currentFrame`, `frameNum` y `delay` (ms). Límite de OpenKEY: 60 cuadros y 2 MB; la subida puede tardar varios segundos por cuadro. Si supera 1,5 MB, la UI permite subirlo completo (más lento) o comprimirlo a 1,5 MB. Si supera los 60 cuadros, permite comprimir la animación (quita cuadros intermedios y ajusta la duración) o usar solo los primeros 60. **Verificado en hardware: el GIF de 3 cuadros anima en la pantalla.** La decodificación y las estrategias se probaron en navegador con GIFs de 3, 90 y 60 cuadros.
+> **Animated GIF:** the screen accepts several frames. The browser decodes the GIF with `ImageDecoder`, composes each frame at 128×128, computes the common rectangle and sends a single `0xA5` with `frameNum = N` followed by `N` sets of `0x25` with `currentFrame`, `frameNum` and `delay` (ms). Harmony limit: 60 frames and 2 MB; the upload can take several seconds per frame. Above 1.5 MB, the UI allows uploading it in full (slower) or compressing it to 1.5 MB. Above 60 frames, it allows compressing the animation (dropping intermediate frames and adjusting the duration) or using only the first 60. **Verified on hardware: the 3-frame GIF animates on the screen.** Decoding and the strategies were tested in the browser with 3-, 90- and 60-frame GIFs.
 
-> **Reproducción de pantalla (`0x2F`):** el comando que el driver llama `setScreenMenu` **no es un menú**: selecciona entre mantener la página (`0`) y rotar páginas automáticamente cada N segundos (`1`). Ese modo automático era la causa de que un GIF volviera solo a la última imagen fija después de unos segundos. OpenKEY ahora llama a `set_screen_playback(False, 1)` después de cada subida (opción «Mantener esta página después de subir», activada por defecto) y ofrece el modo de reproducción en la pestaña Pantalla.
+> **Screen playback (`0x2F`):** the command the driver calls `setScreenMenu` **is not a menu**: it selects between keeping the page (`0`) and rotating pages automatically every N seconds (`1`). That automatic mode was the reason a GIF jumped back on its own to the last still image after a few seconds. Harmony now calls `set_screen_playback(False, 1)` after every upload (option "Keep this page after upload", enabled by default) and offers the playback mode on the Screen tab.
 
-> **Indicadores retirados:** la tarjeta de batería/OpenCode Go se eliminó de la UI y `/api/widgets` se retiró del servidor. La imagen que ya estuviera guardada en la pantalla puede seguir existiendo hasta que se suba otra; el modo de reproducción `0x2F` explicaba que reapareciera sola.
+> **Removed indicators:** the battery/OpenCode Go card was removed from the UI and `/api/widgets` was removed from the server. An image already stored on the screen may still exist until another is uploaded; the playback mode `0x2F` explained why it reappeared on its own.
 
-> **Empaquetado:** `dist\OpenKEY\OpenKEY.exe` es un build **onedir sin consola** con PyInstaller y el Python del entorno de build, icono `web\logo.ico`, `web/` y `data/` incluidos. Ocupa ~22 MB en total. Se probó desde otra carpeta de trabajo: sirve la UI, `/api/status`, `/api/music/status` y `/api/ripple/status`. El script `tools\build_exe.ps1` crea un venv local `.venv-build`, instala `requirements-dev.txt` y recompila sin instalar nada global. No mover solo el `.exe`: `_internal` debe quedar al lado. **No ejecutar `build\OpenKEY\OpenKEY.exe`**: es el stub intermedio de PyInstaller y falla con “Failed to load Python DLL”; el script lo elimina tras compilar. Usar siempre `dist\OpenKEY\OpenKEY.exe`.
+> **Packaging:** `dist\Harmony\Harmony.exe` is an **onedir build without a console** with PyInstaller and the build-environment Python, icon `web\logo.ico`, `web/` and `data/` included. It takes ~22 MB in total. It was tested from another working directory: it serves the UI, `/api/status` and the remaining routes. The script `tools\build_exe.ps1` creates a local `.venv-build` venv, installs `requirements-dev.txt` and rebuilds without installing anything globally. Do not move only the `.exe`: `_internal` must stay next to it. **Do not run `build\Harmony\Harmony.exe`**: it is PyInstaller's intermediate stub and fails with "Failed to load Python DLL"; the script deletes it after building. Always use `dist\Harmony\Harmony.exe`.
 
-> **Idioma y temas:** la UI tiene español (origen) e inglés (`web/i18n.js`, observer para textos dinámicos). En Ajustes se elige idioma y tema (`Grafito`, `Cobalto`, `Mercurio`). Las preferencias se guardan en `localStorage`; `?lang=en` y `?theme=cobalto` permiten previsualizar sin guardar.
+> **Language and themes:** the UI is English-only and uses a single cream-and-ink palette defined in `web/style.css`. There is no `i18n` or theme picker; local preferences (light presets, screen playback, reactive wave and macro names) are stored in `localStorage` with the prefix `harmony.`.
 
-**Fecha:** 2026-11-17  
-**Estado:** v1.2.1 funcional, probada contra el teclado físico.  
-**Para:** siguiente agente o colaborador que continúe el proyecto.
+**Date:** 2026-11-17  
+**Status:** v1.2.1 functional, tested against the physical keyboard.  
+**For:** the next agent or collaborator who continues the project.
 
 ---
 
 ## 0. TL;DR
 
-- Proyecto en este repositorio; el paquete Python conserva el nombre `butler`.
-- App local: backend Python + interfaz web estática. **No usa Electron.**
-- El protocolo HID se reverse-engineereó del driver oficial **Attack Shark Driver v4 3.2.20** y se verificó contra el teclado por USB.
-- Funciona: estado, luces principal/lateral, pantalla 128×128 (imagen y GIF animado), reloj, modo de reproducción de páginas, remapeo de teclas, perfiles, report rate, debounce, suspensión, color por tecla, macros, onda reactiva y sincronización de audio.
-- No implementado: 2.4G/Bluetooth y actualización de firmware.
-- Servidor actual: `http://127.0.0.1:8737/` (proceso `OpenKEY.exe` empaquetado; el PID cambia al reiniciar). Para desarrollo, cierra el exe y arranca `python run.py`.
-- Versión empaquetada: `dist\OpenKEY\OpenKEY.exe` (onedir, sin consola, ~22 MB).
-- Si el servidor no responde, reiniciar con el comando de la sección 4.
+- Project in this repository; the Python package keeps the name `butler`.
+- Local app: Python backend + static web interface. **It does not use Electron.**
+- The HID protocol was reverse-engineered from the official **Attack Shark Driver v4 3.2.20** and verified against the keyboard over USB.
+- Working: status, main/side lights, 128×128 screen (still image and animated GIF), clock, page playback mode, key remapping, profiles, report rate, debounce, sleep, per-key color and macros.
+- Not implemented: 2.4G/Bluetooth, firmware update and any streaming from the PC.
+- Current server: `http://127.0.0.1:8737/` (packaged `Harmony.exe` process; the PID changes on restart). To develop, close the exe and start `python run.py`.
+- Packaged version: `dist\Harmony\Harmony.exe` (onedir, no console, ~22 MB).
+- If the server does not respond, restart with the command in section 4.
 
 ---
 
-## 1. Qué es este proyecto
+## 1. What this project is
 
-OpenKEY es una alternativa ligera al driver oficial para el teclado **Attack Shark X820 Ultra** (comercialmente **AK820 Ultra**). La app oficial es Electron, arranca varios servicios y tiene una UI pesada. OpenKEY ofrece solo lo necesario, en una ventana local, sin nube ni telemetría.
+Harmony is a lightweight alternative to the official driver for the **Attack Shark X820 Ultra** keyboard (commercially **AK820 Ultra**). The official app is Electron, starts several services and has a heavy UI. Harmony offers only what is needed, in a local window, with no cloud and no telemetry.
 
-El usuario quiere una app **más optimizada** para configurar el teclado. No pidió explícitamente reemplazar todas las funciones del driver, pero sí una experiencia más rápida y clara.
+The user wants a **more optimized** app to configure the keyboard. They did not explicitly ask to replace every driver feature, but they did want a faster, clearer experience.
 
 ---
 
-## 2. Hardware y entorno
+## 2. Hardware and environment
 
-- Teclado conectado por **USB**.
+- Keyboard connected over **USB** or through the **2.4G dongle**.
 - USB descriptor: `X820UItra`.
-- VID/PID: `0x3151 / 0x5002`.
-- Device ID reportado por firmware: `3461` (`0x0D85`).
-- Pantalla: **128×128**, modo RGB565 (`mode: "16"`).
-- Chip/protocolo: familia **YC3123**.
-- Windows 10/11, Python **3.10+**; en esta máquina se probó con Python **3.15.2** (`python` y `pythonw` están en el `PATH`).
-- Driver oficial instalado en:
-  `C:\Users\<usuario>\AppData\Local\Programs\Attack Shark Driver v4\`
-- App oficial (procesos que pueden estar abiertos): `Attack Shark Driver v4.exe`, `iot_manager_rs.exe`, `rhythm_service.exe`, `screen_capture_service.exe`, `keyboard_monitor_service.exe`.
+- VID: `0x3151`. PIDs: `0x5056` (wired, current firmware), `0x5002` (wired, older firmware), `0x5052`/`0x5006` (2.4G receiver). Harmony opens the vendor *collection* (usage page `0xFFFF`, usage `2`) both over cable and through the dongle.
+- Device ID reported by the firmware: `3461` (`0x0D85`).
+- Screen: **128×128**, RGB565 mode (`mode: "16"`).
+- Chip/protocol: **YC3123** family.
+- Windows 10/11, Python **3.10+**; on this machine it was tested with Python **3.15.2** (`python` and `pythonw` are on the `PATH`).
+- Official driver installed at:
+  `C:\Users\<user>\AppData\Local\Programs\Attack Shark Driver v4\`
+- Official app (processes that may be open): `Attack Shark Driver v4.exe`, `iot_manager_rs.exe`, `rhythm_service.exe`, `screen_capture_service.exe`, `keyboard_monitor_service.exe`.
 
-### Estado actual del teclado
+### Current keyboard state
 
-Comprobado con `http://127.0.0.1:8737/api/status`:
+Checked with `http://127.0.0.1:8737/api/status`:
 
 ```json
 {
   "connected": true,
   "product": "X820 Ultra",
   "vid": "3151",
-  "pid": "5002",
+  "pid": "5056",
   "profile": 0,
   "reportRate": 4000,
   "debounce": 1
@@ -92,92 +96,91 @@ Comprobado con `http://127.0.0.1:8737/api/status`:
 
 ---
 
-## 3. Arquitectura
+## 3. Architecture
 
 ```
-Navegador / ventana Edge --app
+Browser / Edge window --app
         │  HTTP JSON (127.0.0.1:8737)
         ▼
-butler/server.py  ──►  DeviceManager (lock + reconexión)
-        │
+butler/server.py  ──►  DeviceManager (lock + reconnect)
+        │        │
+        │        └──►  butler/iot_manager.py  ──►  gRPC-Web 127.0.0.1:6015  ──►  iot_manager (official driver)
         ▼
-butler/core.py  ──►  Keyboard (protocolo YC3123)
+butler/core.py  ──►  Keyboard (YC3123 protocol)
         │
         ▼
 butler/hidwin.py  ──►  HidD_SetFeature / HidD_GetFeature (ctypes)
         │
         ▼
-Feature report de 64 bytes (report ID 0)  ──►  teclado
+64-byte feature report (report ID 0)  ──►  keyboard
 ```
 
-No hay dependencias externas. Todo el acceso HID usa `ctypes` contra `hid.dll` y `setupapi.dll`.
+There are no external dependencies. All HID access uses `ctypes` against `hid.dll` and `setupapi.dll`.
 
-### Archivos principales
+### Main files
 
-| Archivo | Rol |
+| File | Role |
 | --- | --- |
-| `butler/hidwin.py` | Enumeración HID, apertura del device path, `get_feature`/`set_feature`. |
-| `butler/core.py` | Protocolo: comandos, checksum, luces, pantalla, matriz, ajustes. |
-| `butler/server.py` | Servidor HTTP, API JSON, archivos estáticos, `open_ui()`. |
-| `butler/audio.py` | WASAPI loopback, FFT, frames 21×6 y gestor on-demand de música. |
-| `butler/ripple.py` | Onda reactiva «Water drop»: lectura de teclas con `GetAsyncKeyState`, render 21×6 y stream `0x0F` on-demand. |
-| `web/index.html` | Estructura de la UI base en español. |
-| `web/style.css` | Tema oscuro, layout responsive. |
-| `web/cobalto.css` | Base visual grafito/amarillo y controles. |
-| `web/themes.css` | Temas Cobalto y Mercurio + selector de tema. |
-| `web/i18n.js` | Traducción ES/EN de textos estáticos y dinámicos. |
-| `web/app.js` | Lógica de la UI, estado, llamadas a la API. |
-| `web/layout_ak820.json` | Layout físico + índice de slot + binding por defecto (generado). |
-| `web/keycodes.json` | Destinos de remapeo agrupados (generado). |
-| `data/keymap.json` | Tabla de keycodes extraída del driver (generado). |
-| `data/layout.json` | Geometría del layout `Common80_SG9045` (generado). |
-| `data/default_matrix.json` | Matriz por defecto del modelo (generado). |
-| `docs/PROTOCOL.md` | Protocolo detallado, comandos y formato de paquetes. |
-| `tools/` | Scripts de extracción y sondeo; no hacen falta para usar la app. |
-| `run.py` | Lanzador. |
-| `OpenKEY.bat` | Lanzador con consola. |
-| `OpenKEY (sin consola).vbs` | Lanzador oculto con `pythonw`. |
-| `Butler.bat` | Alias heredado del lanzador con consola. |
-| `Butler (sin consola).vbs` | Alias heredado del lanzador oculto. |
+| `butler/hidwin.py` | HID enumeration, device path opening, `get_feature`/`set_feature`. |
+| `butler/core.py` | Protocol: commands, checksum, lights, screen, matrix, settings. |
+| `butler/server.py` | HTTP server, JSON API, static files, `open_ui()`. |
+| `butler/iot_manager.py` | gRPC-Web client for the official driver's local `iot_manager` service: session, device filter and dynamic effects (`Screen color`, `Music flow`). |
+| `web/index.html` | Structure of the cream-and-ink UI, in English. |
+| `web/style.css` | Single stylesheet: cream-and-ink palette, text animation, `0px` corners, responsive layout. |
+| `web/app.js` | UI logic, state, API calls. |
+| `web/layout_ak820.json` | Physical layout + slot index + default binding (generated). |
+| `web/keycodes.json` | Grouped remap targets (generated). |
+| `data/keymap.json` | Keycode table extracted from the driver (generated). |
+| `data/layout.json` | Geometry of the `Common80_SG9045` layout (generated). |
+| `data/default_matrix.json` | Default matrix of the model (generated). |
+| `docs/PROTOCOL.md` | Detailed protocol, commands and packet format. |
+| `tools/` | Extraction and probing scripts; not needed to use the app. |
+| `run.py` | Launcher. |
+| `Harmony.bat` | Launcher with console. |
+| `Harmony (sin consola).vbs` | Hidden launcher with `pythonw`. |
+| `Butler.bat` | Legacy alias of the console launcher. |
+| `Butler (sin consola).vbs` | Legacy alias of the hidden launcher. |
 
 ---
 
-## 4. Cómo ejecutar, parar y reiniciar
+## 4. How to run, stop and restart
 
-### Ejecutar en primer plano (para desarrollo)
+### Run in the foreground (for development)
 
 ```powershell
-cd <ruta-al-repositorio>
+cd <repo-path>
 python run.py
 ```
 
-- Abre una ventana Edge/Chrome en modo `--app` (sin barras de navegador).
-- `--no-browser` evita abrir la ventana.
-- `--port 8737` cambia el puerto.
-- `Ctrl+C` detiene el servidor.
+- Opens an Edge/Chrome window in `--app` mode (no browser bars).
+- `--no-browser` avoids opening the window.
+- `--port 8737` changes the port.
+- `Ctrl+C` stops the server.
+- On startup, if the requested port is already held by another Harmony instance (checked with `/api/ping`), it sends `POST /api/shutdown` and waits; if it does not yield, it terminates it. So a second run replaces the previous one on the same port instead of skipping to the next. If another program holds the port, then it does use the next free one.
+- `/api/ping` returns `{ok, app:"Harmony", pid}` so a new instance can identify it before replacing it.
 
-### Ejecutar oculto (como quedó ahora)
+### Run hidden (as it stands now)
 
 ```powershell
 Start-Process 'pythonw' -ArgumentList 'run.py' `
   -WorkingDirectory (Get-Location) -WindowStyle Hidden
 ```
 
-### Parar
+### Stop
 
 ```powershell
 $c = Get-NetTCPConnection -LocalPort 8737 -State Listen -ErrorAction SilentlyContinue
 if ($c) { Stop-Process -Id $c.OwningProcess -Force }
 ```
 
-### Comprobar que está vivo
+### Check that it is alive
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8737/api/ping
 Invoke-RestMethod http://127.0.0.1:8737/api/status
 ```
 
-### Abrir solo la ventana
+### Open only the window
 
 ```powershell
 Start-Process 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' `
@@ -186,246 +189,247 @@ Start-Process 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' `
 
 ---
 
-## 5. API actual
+## 5. Current API
 
-Todas las rutas son locales y devuelven JSON.
+All routes are local and return JSON.
 
-| Método | Ruta | Cuerpo / parámetros | Descripción |
+| Method | Route | Body / parameters | Description |
 | --- | --- | --- | --- |
-| GET | `/api/ping` | — | `{ok:true}` |
-| GET | `/api/status` | — | Estado completo del teclado. |
-| GET | `/api/meta` | — | Modos de luz, report rates, sistemas. |
-| GET | `/api/layout` | — | Layout físico generado. |
-| GET | `/api/keycodes` | — | Destinos de remapeo. |
-| GET | `/api/keys?profile=0&layer=0` | — | Matriz decodificada + binding actual. |
-| GET | `/api/keys/backup` | — | Respaldo JSON de perfiles 0/1 y capas base/Fn. |
-| GET | `/api/music/status` | — | Estado, CPU/RAM, tiempos y frame actual de música. |
-| GET | `/api/ripple/status` | — | Estado, contadores y frame actual de la onda reactiva. |
-| GET | `/api/macros?slot=0` | — | Lee un slot de macro (`0x8B`). |
-| POST | `/api/music/start` | `{source?,gain?,mode?,color?,fps?}` | Inicia WASAPI + stream `0x0F`. |
-| POST | `/api/music/stop` | `{}` | Detiene, limpia el frame y restaura la luz. |
-| POST | `/api/music/config` | `{gain?,mode?,color?,fps?}` | Ajusta la sincronización en caliente. |
-| POST | `/api/ripple/start` | `{colorMode?,color?,expansion?,lifetime?,thickness?,maxRadius?,fps?}` | Inicia la onda reactiva. |
-| POST | `/api/ripple/stop` | `{}` | Detiene, limpia el frame y restaura la luz. |
-| POST | `/api/ripple/config` | igual | Ajusta la onda en caliente. |
-| POST | `/api/ripple/trigger` | `{x?,y?}` | Lanza una onda manual. |
-| POST | `/api/macros` | `{slot,macro}` | Escribe una macro (`0x0B`) y verifica. |
-| POST | `/api/light` | `{mode,brightness,speed,rgb,dazzle,option}` | Luz principal. |
-| POST | `/api/side-light` | igual | Luz lateral. |
-| POST | `/api/settings` | `{profile?,reportRate?,debounce?,system?,sleep?}` | Ajustes. |
-| POST | `/api/keys` | `{profile,layer,index,hid?/group?/reset?}` | Remapear/restablecer/desactivar. |
-| POST | `/api/keys/restore` | `{profiles}` | Restaura perfiles/capas completos y verifica. |
-| POST | `/api/screen/image` | `{left,top,right,bottom,frames[],delay?,pin?}` | Subir imagen o GIF; `pin` fija la página. |
-| POST | `/api/screen/clock` | `{}` | Sincronizar reloj. |
-| POST | `/api/screen/menu` | `{autoCycle,seconds}` | Mantener página (`false`) o rotar cada N s (`true`). |
-| POST | `/api/reset` | `{}` | Reset de fábrica. **Destructivo.** |
-| POST | `/api/reconnect` | `{}` | Cerrar y reabrir el HID. |
-| POST | `/api/shutdown` | `{}` | Detiene el servidor y cierra OpenKEY. |
+| GET | `/api/ping` | — | `{ok,app:"Harmony",pid}` (identifies the instance). |
+| GET | `/api/status` | — | Full keyboard state. |
+| GET | `/api/iot` | — | `iot_manager` diagnostics: `{available,active,error,services}` with `installed`, `manager` and each `worker` with its port and whether it is listening. |
+| GET | `/api/meta` | — | Light modes, report rates, systems. |
+| GET | `/api/layout` | — | Generated physical layout. |
+| GET | `/api/keycodes` | — | Remap targets. |
+| GET | `/api/keys?profile=0&layer=0` | — | Decoded matrix + current binding. |
+| GET | `/api/keys/backup` | — | JSON backup of profiles 0/1 and base/Fn layers. |
+| GET | `/api/macros?slot=0` | — | Reads a macro slot (`0x8B`). |
+| POST | `/api/macros` | `{slot,macro}` | Writes a macro (`0x0B`) and verifies. |
+| POST | `/api/light` | `{mode,brightness,speed,rgb,dazzle,option}` | Main light (brightness 0–4). If `mode` is `LightScreenColor` or `LightMusicFollow2`, it writes the effect and starts `iot_manager`. |
+| POST | `/api/side-light` | same | Side light. |
+| POST | `/api/settings` | `{profile?,reportRate?,debounce?,system?,sleep?}` | Settings. |
+| POST | `/api/keys` | `{profile,layer,index,hid?/group?/reset?}` | Remap/reset/disable. |
+| POST | `/api/keys/restore` | `{profiles}` | Restores full profiles/layers and verifies. |
+| POST | `/api/screen/image` | `{left,top,right,bottom,frames[],delay?,pin?}` | Upload an image or GIF; `pin` pins the page. |
+| POST | `/api/screen/clock` | `{}` | Sync the clock. |
+| POST | `/api/screen/menu` | `{autoCycle,seconds}` | Keep the page (`false`) or rotate every N s (`true`). |
+| POST | `/api/reset` | `{}` | Factory reset. **Destructive.** |
+| POST | `/api/reconnect` | `{}` | Close and reopen the HID. |
+| POST | `/api/shutdown` | `{}` | Stops the server and closes Harmony. |
+| POST | `/api/iot/repair` | `{}` | Starts `iot_manager_rs.exe` if needed, restarts a stale one and starts the `common_hid`/`rhythm`/`screen_capture` *workers*; returns `{ok,iotManager}`. |
 
-Ejemplos:
+`/api/status` includes an `iotManager` field with `{available, active, error, services}` that mirrors the bridge state (`active` = `screen` or `music`). There are no routes of its own for capture: on picking the right effect in `/api/light`, Harmony starts or stops `iot_manager` automatically and returns the same `iotManager` field. The UI shows this state in the **iot_manager** row of Overview and with the **Repair services** button.
+
+Examples:
 
 ```powershell
-# Luz principal en azul, brillo 4, velocidad 2
+# Main light in blue, brightness 4, speed 2
 Invoke-RestMethod http://127.0.0.1:8737/api/light -Method Post -ContentType 'application/json' `
   -Body '{"mode":"LightAlwaysOn","brightness":4,"speed":2,"rgb":255,"dazzle":false,"option":0}'
 
-# Remapear Esc (slot 0) a A (HID 4), perfil 0, capa 0
+# Remap Esc (slot 0) to A (HID 4), profile 0, layer 0
 Invoke-RestMethod http://127.0.0.1:8737/api/keys -Method Post -ContentType 'application/json' `
   -Body '{"profile":0,"layer":0,"index":0,"hid":4}'
 
-# Restablecer esa tecla
+# Reset that key
 Invoke-RestMethod http://127.0.0.1:8737/api/keys -Method Post -ContentType 'application/json' `
   -Body '{"profile":0,"layer":0,"index":0,"reset":true}'
 ```
 
 ---
 
-## 6. Protocolo (resumen)
+## 6. Protocol (summary)
 
-La referencia completa está en `docs/PROTOCOL.md`. Lo esencial:
+The complete reference is in `docs/PROTOCOL.md`. The essentials:
 
-- Feature report de **65 bytes** (report ID `0` + 64 datos).
-- `HidD_SetFeature` envía; `HidD_GetFeature` lee.
+- **65-byte** feature report (report ID `0` + 64 data).
+- `HidD_SetFeature` sends; `HidD_GetFeature` reads.
 - Checksum:
-  - **Bit7**: `byte[7] = 255 - suma(byte[0..6])`.
-  - **Bit8**: `byte[8] = 255 - suma(byte[0..7])`.
-- Comandos importantes:
-  - `0x8F` ID/versión, `0x84` perfil, `0x83` report rate, `0x86` debounce.
-  - `0x87/0x88` luz principal/lateral (Bit8).
-  - `0x8A` leer matriz, `0x0A` escribir tecla.
-  - `0xA5` iniciar imagen TFT, `0x25` chunks de 56 bytes.
-  - `0x28` reloj, `0x2F` modo de reproducción de páginas.
-- La matriz tiene 512 bytes; cada tecla ocupa 4 bytes.
-- Los códigos de tecla básicos son `[0,0,hid,0]`; los códigos de vendor se empaquetan big-endian (ej. `[3,0,0xEA,0]` = `AudioVolumeDown`).
-- La imagen es **columna por columna**, RGB565 big-endian:
+  - **Bit7**: `byte[7] = 255 - sum(byte[0..6])`.
+  - **Bit8**: `byte[8] = 255 - sum(byte[0..7])`.
+- Important commands:
+  - `0x8F` ID/version, `0x84` profile, `0x83` report rate, `0x86` debounce.
+  - `0x87/0x88` main/side light (Bit8).
+  - `0x8A` read matrix, `0x0A` write key.
+  - `0xA5` start TFT image, `0x25` 56-byte chunks.
+  - `0x28` clock, `0x2F` page playback mode.
+- The matrix is 512 bytes; each key takes 4 bytes.
+- Basic keycodes are `[0,0,hid,0]`; vendor codes are packed big-endian (e.g. `[3,0,0xEA,0]` = `AudioVolumeDown`).
+- The image is **column by column**, RGB565 big-endian:
   `v = ((r>>3)<<11) | ((g>>2)<<5) | (b>>3)`.
-- El firmware solo actualiza el rectángulo con píxeles distintos de negro.
+- The firmware only updates the rectangle with non-black pixels.
 
 ---
 
-## 7. Lo que ya está verificado contra hardware
+## 7. What has already been verified against hardware
 
-- [x] Leer ID/versión (`0x8F`, `0xAD`, `0x80`).
-- [x] Leer perfil, report rate, debounce, opciones, suspensión.
-- [x] Leer luz principal y lateral.
-- [x] Escribir luz principal y lateral; verificar cambio y restaurar.
-- [x] Leer matriz de teclas.
-- [x] Remapear Esc → A → Esc y verificar.
-- [x] Restablecer una tecla.
-- [x] Subir una imagen completa de 128×128 (32 KB, ~2.8 s).
-- [x] Decodificación de GIF y vista previa animada en navegador (prueba de 3 cuadros).
-- [x] Paquetes multi-frame `0xA5` + `0x25` probados con mocks.
-- [x] Reproducción de GIF en la pantalla física (3 cuadros; anima).
-- [x] Sincronizar reloj.
-- [x] Modo de reproducción de pantalla `0x2F` (`0` mantener página, `1` rotación automática).
-- [x] Cambiar report rate 4000 → 1000 → 4000.
-- [x] Cambiar perfil 0 → 1 → 0.
-- [x] Sincronización de audio `0x0F` con frames 21×6 verificada en hardware.
-- [x] Captura WASAPI loopback (48 kHz, 2 canales, float32) y FFT de 1024 muestras.
-- [x] Onda reactiva on-demand (`butler/ripple.py`) con hook por `GetAsyncKeyState` y frames 21×6.
-- [ ] Validar en hardware el GIF de 60 cuadros y el límite real de memoria del firmware.
-- [x] Ejecutable `.exe` onedir, sin consola, con `web/` y `data/`, probado desde otra carpeta.
-- [x] UI completa probada en navegador (Edge/Chromium) sin errores de consola.
-
----
-
-## 8. Limitaciones, riesgos y cosas que debes saber
-
-1. **App oficial abierta:** OpenKEY puede leer/escribir con la app oficial abierta, pero comparten los mismos feature reports. Recomendación: cerrarla antes de escribir configuración. Si hay errores raros, cerrar la app oficial y pulsar **Reconectar**.
-2. **Imagen de pantalla:** durante el desarrollo se subió una imagen de prueba (degradado con “BUTLER”) a la pantalla del teclado. Si el usuario tenía una imagen propia, se perdió; puede volver a subirla desde la pestaña **Pantalla**.
-3. **Solo USB:** el receptor 2.4G (`PID 0x5006`) y Bluetooth no están soportados. `find_keyboard()` prioriza `0x5002` y solo cae a otro PID si el producto contiene `X820/AK820`.
-4. **Macros:** el protocolo `0x0B` está identificado pero no implementado.
-5. **Color por tecla:** implementado después de este handoff; véase la actualización al inicio para la evidencia y limitaciones actuales.
-6. **GIF:** implementado en el navegador con `ImageDecoder`; se compone cada cuadro, se calcula el rectángulo común y se envían `N` frames con un solo `0xA5`. Límite actual: 60 cuadros y 2 MB. Si supera 1,5 MB, el diálogo permite subirlo completo (más lento) o comprimirlo a 1,5 MB; si supera 60 cuadros, permite comprimir la animación completa o usar los primeros 60. La animación de 3 cuadros está verificada en la pantalla física.
-7. **Firmware:** no hay actualización (`0xAC` y flujo de boot sin explorar).
-8. **Python:** el código fuente requiere Python 3.10+; la versión empaquetada en `dist\OpenKEY\OpenKEY.exe` ya incluye el runtime y no necesita Python instalado. Es un build onedir: no mover solo el `.exe`, `_internal` debe quedar al lado. SmartScreen puede pedir confirmación porque no está firmado.
-9. **Git:** el proyecto se preparó para publicarse en GitHub; si todavía no hay repositorio local, inicializalo con permiso del usuario y revisá `.gitignore` antes del primer commit.
-10. **Archivos generados:** no editar a mano `web/layout_ak820.json`, `web/keycodes.json`, `data/*.json`. Regenerarlos con `tools/`.
-11. **Reproducción de pantalla:** `0x2F` elige entre mantener la página (`0`) y rotar páginas cada N segundos (`1`). Si un GIF «vuelve solo» a una imagen fija, es la rotación automática, no un fallo del GIF. OpenKEY fija la página después de cada subida salvo que desactives «Mantener esta página después de subir».
-12. **Rueda:** tiene dos modos de firmware: **control de pantalla** (por defecto) y **volumen**. **Fn + pulsar la rueda** alterna entre ambos; en modo volumen, girar baja/sube y pulsar mutea. El mapeo de la matriz está correcto en perfiles 0/1 y capas 0/1 (slots 84, 90 y 91). En modo «mantener página», pulsar la rueda cambia de página; OpenKEY no intercepta la rueda física, solo muestra y remapea sus tres funciones.
-13. **Música:** usa solo la salida predeterminada de Windows; no hay selector de dispositivo. El hilo se crea al pulsar **Iniciar** y se destruye al **Detener**; no hay captura ni tráfico HID en reposo. A 20 fps el proceso completo mide ~8 % de un núcleo (15 fps ~6 %, 30 fps ~11 %) y ~4–5 MB extra; el envío HID (7 paquetes por frame) es la parte más costosa. Al detener se envía un frame negro y se restaura la luz anterior.
-14. **LED de Fn:** la tecla Fn tiene un LED rojo fijo de fábrica. Es el indicador de carga (rojo fijo cargando, parpadea con batería baja, se apaga al 100 %); no es RGB y no se controla desde OpenKEY ni desde el driver oficial.
+- [x] Read ID/version (`0x8F`, `0xAD`, `0x80`).
+- [x] Read profile, report rate, debounce, options, sleep.
+- [x] Read main and side light.
+- [x] Write main and side light; verify the change and restore.
+- [x] Read the key matrix.
+- [x] Remap Esc → A → Esc and verify.
+- [x] Reset a key.
+- [x] Upload a full 128×128 image (32 KB, ~2.8 s).
+- [x] GIF decoding and animated browser preview (3-frame test).
+- [x] Multi-frame `0xA5` + `0x25` packets tested with mocks.
+- [x] GIF playback on the physical screen (3 frames; it animates).
+- [x] Sync the clock.
+- [x] Screen playback mode `0x2F` (`0` keep page, `1` automatic rotation).
+- [x] Change report rate 4000 → 1000 → 4000.
+- [x] Change profile 0 → 1 → 0.
+- [ ] Validate the 60-frame GIF and the real firmware memory limit on hardware.
+- [x] `.exe` onedir executable, no console, with `web/` and `data/`, tested from another directory.
+- [x] Full UI tested in the browser (Edge/Chromium) with no console errors.
+- [ ] `Music flow` driven by `iot_manager` (audio), with Intersect (`0x24`) by default.
+- [ ] Validate the full `iot_manager` bridge on hardware (Screen color and Music flow) over cable and over the 2.4G dongle.
 
 ---
 
-## 9. Próximos pasos recomendados (en orden)
+## 8. Limitations, risks and things you should know
 
-### 9.1 Empaquetar como `.exe` (implementado)
+1. **Official app open:** Harmony can read/write with the official app open, but they share the same feature reports. Recommendation: close it before writing configuration. If there are odd errors, close the official app and press **Reconnect**.
+2. **Screen image:** during development a test image (a gradient with "BUTLER") was uploaded to the keyboard screen. If the user had an image of their own, it was lost; it can be uploaded again from the **Screen** tab.
+3. **Connection:** works over **cable** (`0x5056`, or `0x5002` on older firmware) and over the **2.4G dongle** (`0x5052`/`0x5006`); **Bluetooth** is not supported. `find_keyboard()` prefers the vendor *collection* (`usage page 0xFFFF`, usage `2`) and considers all those PIDs.
+4. **Macros:** the `0x0B` protocol is identified but not implemented.
+5. **Per-key color:** implemented after this handoff; see the update at the top for the current evidence and limitations.
+6. **GIF:** implemented in the browser with `ImageDecoder`; each frame is composed, the common rectangle is computed and `N` frames are sent with a single `0xA5`. Current limit: 60 frames and 2 MB. Above 1.5 MB, the dialog allows uploading it in full (slower) or compressing it to 1.5 MB; above 60 frames, it allows compressing the whole animation or using the first 60. The 3-frame animation is verified on the physical screen.
+7. **Firmware:** there is no update (`0xAC` and the boot flow are unexplored).
+8. **Python:** the source requires Python 3.10+; the packaged version in `dist\Harmony\Harmony.exe` already includes the runtime and does not need Python installed. It is an onedir build: do not move only the `.exe`, `_internal` must stay next to it. SmartScreen may ask for confirmation because it is not signed.
+9. **Git:** the project was prepared for publishing on GitHub; if there is still no local repository, initialize it with the user's permission and review `.gitignore` before the first commit.
+10. **Generated files:** do not hand-edit `web/layout_ak820.json`, `web/keycodes.json`, `data/*.json`. Regenerate them with `tools/`.
+11. **Screen playback:** `0x2F` chooses between keeping the page (`0`) and rotating pages every N seconds (`1`). If a GIF "goes back on its own" to a still image, it is the automatic rotation, not a GIF failure. Harmony pins the page after every upload unless you disable "Keep this page after upload".
+12. **Wheel:** it has two firmware modes: **screen control** (default) and **volume**. **Fn + press the wheel** toggles between them; in volume mode, turning lowers/raises and pressing mutes. The matrix mapping is correct in profiles 0/1 and layers 0/1 (slots 84, 90 and 91). In "keep page" mode, pressing the wheel changes page; Harmony does not intercept the physical wheel, it only shows and remaps its three functions.
+13. **Dynamic effects:** `Screen color` and `Music flow` are firmware slots that only animate with the official `iot_manager` sending `0x0F`; without it `Screen color` stays on a dim white and `Music flow` on static bars. Harmony does not capture screen or audio: it starts and stops the service (`butler/iot_manager.py`) when the effect is picked.
+14. **Fn LED:** the Fn key has a fixed factory red LED. It is the charging indicator (solid red while charging, blinks on low battery, turns off at 100 %); it is not RGB and is not controlled from Harmony or from the official driver.
 
-- Build actual: `dist\OpenKEY\OpenKEY.exe` (PyInstaller, onedir, sin consola, icono `web\logo.ico`, `web/` y `data/` incluidos, ~22 MB).
-- Recompilar: `.\tools\build_exe.ps1` crea `.venv-build`, instala PyInstaller en local y genera el `dist` de nuevo.
-- La ruta `ROOT` de `server.py` usa `sys._MEIPASS` cuando `sys.frozen` está activo; así encuentra `web/` y `data/` dentro del bundle.
-- Probado desde otra carpeta de trabajo; `/`, `/app.js`, `/api/status`, `/api/music/status` y `/api/ripple/status` responden.
-- Pendiente: firmar el `.exe` si se distribuye y probarlo en una máquina sin Python/Edge (el navegador sigue siendo necesario para la UI).
+---
 
-### 9.2 Macros (implementado; validar en hardware)
+## 9. Recommended next steps (in order)
 
-- Comando `0x0B` (set macro), páginas de 56 bytes; lectura `0x8B` en cuatro páginas de 64 bytes.
-- Cabecera `[repeatCount_lo, repeatCount_hi]` + eventos; delays de 1–127 ms se empaquetan en un byte, los mayores en dos.
-- Asignación a tecla: config `[9, macroType, macroIndex, 0]`; `macroType` 0 repetir, 1 alternar, 2 mantener.
-- UI: editor de secuencia, grabación local, 50 slots y nombres guardados en `localStorage`.
-- Cuidado: validar longitud máxima (256 bytes) y no romper la tecla Fn.
+### 9.1 Package as an `.exe` (implemented)
 
-### 9.3 Color por tecla / `LightUserPicture` (impacto medio)
+- Current build: `dist\Harmony\Harmony.exe` (PyInstaller, onedir, no console, icon `web\logo.ico`, `web/` and `data/` included, ~22 MB).
+- Rebuild: `.\tools\build_exe.ps1` creates `.venv-build`, installs PyInstaller locally and produces the `dist` again.
+- The `ROOT` path of `server.py` uses `sys._MEIPASS` when `sys.frozen` is active; that way it finds `web/` and `data/` inside the bundle.
+- Tested from another working directory; `/`, `/app.js` and `/api/status` respond.
+- Pending: sign the `.exe` if it is distributed and test it on a machine without Python/Edge (the browser is still needed for the UI).
 
-- Lectura `0x8C` (6 chunks de 64 bytes), escritura `0x0C` (7 chunks de 56).
-- La matriz de color tiene 3 bytes por slot del `defaultMatrix` (128 slots × 3 = 384 bytes).
-- La UI puede reutilizar `web/layout_ak820.json` para pintar teclas.
-- Inicializar siempre desde la lectura actual para no borrar la configuración del usuario.
-- Activar modo `LightUserPicture` después de escribir.
+### 9.2 Macros (implemented; validate on hardware)
 
-### 9.4 GIF animado (implementado; validar 60 cuadros)
+- Command `0x0B` (set macro), 56-byte pages; read `0x8B` in four 64-byte pages.
+- Header `[repeatCount_lo, repeatCount_hi]` + events; delays of 1–127 ms are packed in one byte, larger ones in two.
+- Key assignment: config `[9, macroType, macroIndex, 0]`; `macroType` 0 repeat, 1 toggle, 2 hold.
+- UI: sequence editor, local recording, 50 slots and names saved in `localStorage`.
+- Careful: validate the maximum length (256 bytes) and do not break the Fn key.
 
-- El protocolo `0x25` acepta `frame`, `numFrames`, `delay`; `0xA5` se envía una vez con `frameNum = N`.
-- El navegador decodifica con `ImageDecoder`, compone cada cuadro a 128×128 y usa el rectángulo común.
-- Límite actual: 60 cuadros y 2 MB. Si supera 1,5 MB, el diálogo ofrece subir completo o comprimir a 1,5 MB; si supera 60 cuadros, ofrece comprimir la animación (deduplicar/samplear y ajustar la duración) o usar los primeros 60.
-- La subida es secuencial y puede tardar varios segundos por cuadro; la UI estima el tiempo.
-- Verificado en hardware con 3 cuadros. Pendiente: validar la velocidad con GIFs largos y el límite real de memoria del firmware.
+### 9.3 Per-key color / `LightUserPicture` (medium impact)
 
-### 9.5 Dongle 2.4G (impacto medio, complejidad alta)
+- Read `0x8C` (6 chunks of 64 bytes), write `0x0C` (7 chunks of 56).
+- The color matrix has 3 bytes per slot of the `defaultMatrix` (128 slots × 3 = 384 bytes).
+- The UI can reuse `web/layout_ak820.json` to paint keys.
+- Always initialize from the current read so as not to erase the user's configuration.
+- Enable `LightUserPicture` mode after writing.
 
-- El driver oficial usa una capa extra sobre el dongle: comandos `0xF6` (seleccionar keyboard/mouse), `0xF7` (estado), `0xFC/0xFE` (lectura/escritura).
-- Requiere portar `CommonDongle` y `jM` de `dist/js/fec...`/`index`.
-- Alternativa más simple: mantener USB como único modo soportado y documentarlo.
+### 9.4 Animated GIF (implemented; validate 60 frames)
 
-### 9.6 Mejoras de UX (impacto medio, riesgo bajo)
+- The `0x25` protocol accepts `frame`, `numFrames`, `delay`; `0xA5` is sent once with `frameNum = N`.
+- The browser decodes with `ImageDecoder`, composes each frame at 128×128 and uses the common rectangle.
+- Current limit: 60 frames and 2 MB. Above 1.5 MB, the dialog offers uploading in full or compressing to 1.5 MB; above 60 frames, it offers compressing the animation (deduplicate/sample and adjust the duration) or using the first 60.
+- The upload is sequential and can take several seconds per frame; the UI estimates the time.
+- Verified on hardware with 3 frames. Pending: validate the speed with long GIFs and the real firmware memory limit.
 
-- Buscador de keycodes en el panel de teclas (ya hay búsqueda y captura de tecla física).
-- Validar el factor 2.60× con otros efectos/velocidades; hoy es el default calibrado para el X820 Ultra y sigue siendo ajustable por navegador (0.25×–4×).
-- Deshabilitar el color en modos que lo ignoran (`LightOff`, `LightUserPicture`, `LightScreenColor`) — ya se atenúan en la UI.
-- Botón “enviar pantalla en negro”.
-- Recordar última página/perfil en `localStorage`.
-- Añadir un botón para cerrar el servidor desde la UI (ya existe).
-- Tests automáticos de API con `pytest` + mocks del HID.
+### 9.5 2.4G dongle (implemented; validate on hardware)
+
+- Harmony opens the vendor *collection* of the 2.4G receiver (`0x5052`/`0x5006`, interface `MI_02`) and now implements the `0xF6`/`0xF7`/`0xFC` *handshake* that the official driver uses (`butler/core.py`, the `_dongle_*` layer):
+  - `0xF6, 10` selects the keyboard channel behind the dongle.
+  - `0xF7` checks `canSend`/`canRead` before sending or reading.
+  - `0xFC` warns the read so the dongle releases the keyboard response.
+- Without that layer the reports reached the dongle but not the keyboard: writes were not verified and appeared to work, while `0x87`/`0x88` reads failed only over 2.4G (the origin of the `_read_after_write` in `server.py` when changing effect wirelessly). `Music flow`/`Screen color` did not react over 2.4G for the same reason.
+- The layer is enabled only when the PID is a dongle one and, if the `0xF7` does not respond (a dongle without this protocol), it falls back to the direct path. `dynamic_light` waits ~0.4 s before starting `iot_manager` over 2.4G, like the official driver (which waits 1–3 s).
+- `iot_manager` returns `ControlFeature` with `success=false` and "Failed to connect to Rhythm/ScreenCapture: transport error" when it cannot reach its *worker* (`rhythm_service.exe` on `:3839`, `screen_capture_service.exe` on `:3840`). The official driver ignores that value and always does `ControlDeviceLight`; Harmony used to abort. Now it does not abort either (it continues with the *attach*), but it **does show the message** in the state (`iotManager.error` and toast), because the *worker* may really be down. Quick diagnostic: the *workers* that iot_manager expects are `common_hid_rs` (`:3838`), `rhythm_service` (`:3839`), `screen_capture_service` (`:3840`), `system_info_hid_rs` (`:3850`) and `keyboard_monitor_service` (`:3834`).
+- The light read can fail over 2.4G or in a sync slot; `_read_or_describe` (`server.py`) no longer aborts an applied write and returns the values that were sent (the official driver does not verify either). The strip side (`_set_side_light`) no longer re-reads when the mode is dynamic, just like the main light.
+- **Service auto-start (without qmk.top or the official app):** on startup, if `iot_manager` is installed and not running, Harmony launches it (its Start-menu entry is exactly `iot_manager_rs.exe` with *workdir* `C:\Program Files\iot_manager`). On picking a dynamic effect, Harmony makes sure the needed *worker* is listening. If it is not, it starts it with the official `ControlService(service, start=true)` RPC (`iot_manager.ServiceType`: `RHYTHM=0`:3839, `SCREEN_CAPTURE=1`:3840, `SYSTEM_INFO=2`:3850, `KEYBOARD_MONITOR=3`:3834, `COMMON_HID=4`:3838). If the *worker* still does not come up, `iot_manager` is stale: `restart_manager()` kills `iot_manager_rs.exe` and its *workers* with `taskkill` and relaunches it once. The watcher (`_watch`) checks every few seconds while the effect is active and restarts the *worker* if it went down. It never starts a *worker* whose port is already listening, so processes are not duplicated.
+- Diagnostic visible in the app (needed in the `.exe`, without a console): Overview shows the **iot_manager** row (`ready`/`running · music`/`starting… (worker)`/`driver not installed`/error) and the **Repair services** button (`POST /api/iot/repair`). The `iot_manager` error is shown with a *toast*. On startup the console lists what is missing; `GET /api/iot` and `status.iotManager.services` give the same detail. `port_open` caches the probe for ~2 s so as not to penalize `/api/status`.
+- Verify on hardware that lights, screen, remapping and `Music flow`/`Screen color` respond the same over the dongle as over cable; note latency or PID differences.
+
+### 9.6 UX improvements (medium impact, low risk)
+
+- Keycode search box in the keys panel (there is already search and physical-key capture).
+- Validate the 2.60× factor with other effects/speeds; today it is the calibrated default for the X820 Ultra and remains adjustable per browser (0.25×–4×).
+- Disable color in modes that ignore it (`LightOff`, `LightUserPicture`, `LightScreenColor`) — they are already dimmed in the UI.
+- "Send a black screen" button.
+- Remember the last page/profile in `localStorage`.
+- Add a button to close the server from the UI (it already exists).
+- Automated API tests with `pytest` + HID mocks.
 
 ### 9.7 Tests
 
 - `python -m compileall -q butler run.py tools`
 - `node --check web/app.js`
 - `Invoke-RestMethod /api/status`, `/api/keys`, `/api/meta`.
-- Pruebas de hardware manuales: luces, remapeo, imagen, reloj, report rate.
-- Para no escribir en el teclado durante tests, usar un mock de `Keyboard` o un flag `--dry-run` (no implementado).
+- Manual hardware tests: lights, remapping, image, clock, report rate.
+- To avoid writing to the keyboard during tests, use a `Keyboard` mock or a `--dry-run` flag (not implemented).
 
-### 9.8 Música (implementado; mejoras posibles)
+### 9.8 Dynamic effects / `iot_manager` (implemented; validate on hardware)
 
-- Selector de salida de audio: enumerar `IMMDevice` y mostrar el nombre amigable.
-- Ajustar ataque/release y la escala dB con audio real de distintos géneros.
-- Probar salidas exclusivas, Bluetooth y cambios de dispositivo en caliente.
-- Evaluar 60 fps solo si el usuario lo pide; 15 fps es el modo de bajo consumo.
-- La tecla Fn no se puede apagar: es un LED de carga, no RGB.
+- `butler/iot_manager.py` starts and stops the right feature (`SCREEN_LIGHT`/`MUSIC_RHYTHM`) of the official driver's local service; there is no audio or screen capture in Harmony.
+- Validate on hardware and over the dongle: `Screen color` (desktop mirror) and `Music flow` (audio) activate when the effect is picked and stop when switching to another.
+- Check the pause and resume of the stream when brightness, speed, color or side light is written.
+- Without `iot_manager`, confirm that the UI shows "Not connected" and that the firmware stays on a dim white (`Screen color`) or on static bars (`Music flow`).
+- The Fn key cannot be turned off: it is a charging LED, not RGB.
 
-### 9.9 Pantalla y knob
+### 9.9 Screen and knob
 
-- Probar actualizaciones parciales de un rectángulo pequeño; si funcionan, reducir el tiempo de envío.
-- Evaluar páginas múltiples (hasta 5 imágenes estáticas) con el modo de reproducción/knob.
-- Si la rueda física no responde al volumen: revisar perfiles/capas, probar otro puerto USB y, si sigue igual, descartar firmware/hardware antes de un reset.
+- Try partial updates of a small rectangle; if they work, reduce the send time.
+- Evaluate multiple pages (up to 5 still images) with the playback mode/knob.
+- If the physical wheel does not respond to volume: review profiles/layers, try another USB port and, if it stays the same, rule out firmware/hardware before a reset.
 
 ---
 
-## 10. Convenciones y trampas del código
+## 10. Code conventions and pitfalls
 
 - `Keyboard.cmd(payload, bit=7, delay=0.012, retries=2, expect=None)`:
-  - Envía y lee.
-  - Si `expect` no coincide, reintenta.
-  - Para comandos que no esperan respuesta (reloj, modo de reproducción, escrituras de imagen), usar `expect=None, retries=0` y `delay` pequeño.
-- `Keyboard.send_image` espera `data` de longitud exacta `(right-left)*(bottom-top)*2`.
-- `set_key_group` recibe 4 bytes; `set_key_simple` empaqueta HID > 0xFF en 4 bytes big-endian.
-- `Keyboard.send_sync_color(frame)` espera 378 bytes (21×6×3) y envía 7 paquetes `0x0F` sin lectura. `clear_sync_color()` manda un frame negro.
-- `Keyboard.send_images(frames, left, top, right, bottom, delay)` envía un solo `0xA5` con `frameNum=N` y después `N` secuencias `0x25`; `send_image` es el caso `N=1`. El `delay` va en milisegundos (la UI lo limita a 20–255).
-- `Keyboard.set_screen_playback(auto_cycle, seconds)` usa `0x2F`: `0` mantiene la página y `1` rota páginas cada N segundos. `_screen_image` la llama con `false` cuando `pin` no está desactivado.
-- `MusicSync` es on-demand: `start()` guarda la luz, cambia a `LightAlwaysOn`, arranca el hilo; `stop()` manda negro, restaura y hace `join`. `/api/music/status` llama `touch()` para el watchdog de 5 minutos.
-- `RippleSync` sigue el mismo patrón: `GetAsyncKeyState` en un hilo on-demand, render 21×6 y `send_sync_color`; `stop()` manda negro y restaura la luz. `GetAsyncKeyState` no es un hook: solo consulta el estado físico de las teclas del layout.
-- `get_macro`/`set_macro` usan `0x8B` (4 páginas de 64 bytes) y `0x0B` (páginas de 56 bytes). `encode_macro`/`decode_macro` viven en `butler/core.py`.
-- La tecla Fn se bloquea en `server.py` (`_set_key`) y en la UI (`remappable=false`).
-- `DeviceManager.call` reintenta una lectura una vez tras reconectar. Las escrituras usan `write=True` y no se repiten si falla la comunicación; el resultado puede ser incierto o parcial.
-- `renderStatus(fillForms)` en `web/app.js`: si `fillForms` es `false` no toca los formularios; útil para no pisar ediciones del usuario.
-- El estado de la UI está en el objeto `state` de `web/app.js`; no hay framework.
-- El servidor usa `ThreadingHTTPServer`, pero el HID está serializado por `Keyboard.lock`.
-- En PowerShell, usar `$env:PYTHONIOENCODING='utf-8'` para ver bien los acentos en scripts Python.
-- `pythonw` no tiene `sys.stderr`: `Handler.log_message` y los `traceback.print_exc()` deben comprobar que el stream exista. Si no, `http.server` intenta registrar la petición antes de responder y los archivos estáticos devuelven una respuesta vacía.
-- En modo PyInstaller, `server.py` resuelve `ROOT` con `sys._MEIPASS` cuando `sys.frozen` está activo. El build es onedir: `OpenKEY.exe` y `_internal` deben quedar juntos; no mover solo el ejecutable.
-- Para recompilar: `.\tools\build_exe.ps1` (venv local `.venv-build`, PyInstaller no global).
-- Los scripts de `tools/` asumen el driver oficial en la ruta de `%LOCALAPPDATA%`; si cambia, editar `extract_vendor_data.js`.
-- `web/app.js` usa `container-type: inline-size` y unidades `cqw`; funciona en Chromium/Edge modernos.
+  - Sends and reads.
+  - If `expect` does not match, it retries.
+  - For commands that do not expect a response (clock, playback mode, image writes), use `expect=None, retries=0` and a small `delay`.
+- `Keyboard.send_image` expects `data` of exact length `(right-left)*(bottom-top)*2`.
+- `set_key_group` takes 4 bytes; `set_key_simple` packs HID > 0xFF into 4 big-endian bytes.
+- The `0x0F` path (21×6 frames) is not implemented in `Keyboard`: the frames are produced by the official driver's `iot_manager`. The format is documented in `docs/PROTOCOL.md` §4.13.
+- `IotManager.start(mode)` / `IotManager.stop()` (`butler/iot_manager.py`): opens the `StartClientMonitoring` stream, registers `AddDeviceFilter`, starts/stops `ControlFeature` and assigns `ControlDeviceLight`. The `dynamic_light` wrapper in `server.py` pauses it during HID writes and resumes it afterwards.
+- `Keyboard.send_images(frames, left, top, right, bottom, delay)` sends a single `0xA5` with `frameNum=N` and then `N` `0x25` sequences; `send_image` is the `N=1` case. The `delay` is in milliseconds (the UI clamps it to 20–255).
+- `Keyboard.set_screen_playback(auto_cycle, seconds)` uses `0x2F`: `0` keeps the page and `1` rotates pages every N seconds. `_screen_image` calls it with `false` when `pin` is not disabled.
+- The UI applies lighting automatically: `bindLightForm()` stores one applier per prefix (`main`/`side`) in `lightAppliers`; the sliders wait for `change`, the effect and *dazzle* write instantly and the color picker uses a 320 ms debounce. There is a toast only on error.
+- `get_macro`/`set_macro` use `0x8B` (4 pages of 64 bytes) and `0x0B` (pages of 56 bytes). `encode_macro`/`decode_macro` live in `butler/core.py`.
+- The Fn key is blocked in `server.py` (`_set_key`) and in the UI (`remappable=false`).
+- `DeviceManager.call` retries a read once after reconnecting. Writes use `write=True` and are not repeated if communication fails; the result may be uncertain or partial.
+- `renderStatus(fillForms)` in `web/app.js`: if `fillForms` is `false` it does not touch the forms; useful to avoid overwriting user edits.
+- The UI state lives in the `state` object of `web/app.js`; there is no framework.
+- The server uses `ThreadingHTTPServer`, but the HID is serialized by `Keyboard.lock`.
+- In PowerShell, use `$env:PYTHONIOENCODING='utf-8'` to see accents correctly in Python scripts.
+- `pythonw` has no `sys.stderr`: `Handler.log_message` and the `traceback.print_exc()` calls must check that the stream exists. Otherwise, `http.server` tries to log the request before responding and static files return an empty response.
+- In PyInstaller mode, `server.py` resolves `ROOT` with `sys._MEIPASS` when `sys.frozen` is active. The build is onedir: `Harmony.exe` and `_internal` must stay together; do not move only the executable.
+- To rebuild: `.\tools\build_exe.ps1` (local `.venv-build` venv, PyInstaller not global).
+- The scripts in `tools/` assume the official driver in the `%LOCALAPPDATA%` path; if it changes, edit `extract_vendor_data.js`.
+- `web/app.js` uses `container-type: inline-size` and `cqw` units; it works in modern Chromium/Edge.
 
 ---
 
-## 11. Cómo verificar que no rompiste nada
+## 11. How to verify that you did not break anything
 
 ```powershell
-cd <ruta-al-repositorio>
+cd <repo-path>
 python -m compileall -q butler run.py tools
 node --check web\app.js
 python -m unittest discover -s tests -v
 .\tools\build_exe.ps1
 ```
 
-Prueba del ejecutable en otro puerto/carpeta:
+Test the executable on another port/directory:
 
 ```powershell
-Start-Process 'dist\OpenKEY\OpenKEY.exe' -ArgumentList '--no-browser','--port','8751'
+Start-Process 'dist\Harmony\Harmony.exe' -ArgumentList '--no-browser','--port','8751'
 Invoke-RestMethod http://127.0.0.1:8751/api/ping
-Invoke-RestMethod http://127.0.0.1:8751/api/ripple/status
 ```
 
 ```powershell
@@ -434,49 +438,49 @@ Invoke-RestMethod http://127.0.0.1:8737/api/status
 Invoke-RestMethod 'http://127.0.0.1:8737/api/keys?profile=0&layer=0'
 ```
 
-Prueba manual mínima:
+Minimal manual test:
 
-1. Abrir la UI.
-2. Pestaña **Iluminación** → cambiar brillo → aplicar → leer del teclado.
-3. Pestaña **Teclas** → seleccionar Esc → asignar A → aplicar → restablecer.
-4. Pestaña **Pantalla** → subir una imagen pequeña → comprobar que la barra termina y no hay error.
-5. Pestaña **Ajustes** → 1000 Hz → aplicar → volver a 4000 Hz.
-
----
-
-## 12. Checklist para el siguiente agente
-
-- [ ] Leer `HANDOFF.md`, `README.md` y `docs/PROTOCOL.md`.
-- [ ] Confirmar que el servidor responde (`/api/ping`, `/api/status`).
-- [ ] No editar archivos generados a mano; usar `tools/`.
-- [ ] Preguntar antes de: reset de fábrica, sobrescribir la pantalla, cambiar el firmware, inicializar git, instalar dependencias globales.
-- [ ] Si se agrega una función nueva, actualizar `README.md` y `docs/PROTOCOL.md`.
-- [ ] Si se agrega una ruta API, documentarla en la sección 5.
-- [ ] Si se cambia el protocolo, probarlo primero con `tools/hidctl.py` o un script de lectura antes de tocar la UI.
-- [ ] Mantener la UI en español y el tono directo.
+1. Open the UI.
+2. **Lighting** tab → pick an effect (it applies on its own) → change brightness and check the keyboard read.
+3. **Keys** tab → select Esc → assign A → apply → reset.
+4. **Screen** tab → upload a small image → check that the bar finishes and there is no error.
+5. **Settings** tab → 1000 Hz → apply → back to 4000 Hz.
 
 ---
 
-## 13. Contexto del usuario
+## 12. Checklist for the next agent
 
-- Habla español.
-- Tiene el teclado conectado por USB.
-- Quiere una app más ligera/rápida que el driver oficial.
-- Ya se le advirtió que la imagen de prueba reemplazó la de la pantalla.
-- Se le ofreció empaquetar como `.exe` y agregar macros/color por tecla como siguientes pasos.
-- Le importa el consumo: prefiere funciones on-demand y quiere ver CPU/RAM antes de decidir si las usa.
+- [ ] Read `HANDOFF.md`, `README.md` and `docs/PROTOCOL.md`.
+- [ ] Confirm that the server responds (`/api/ping`, `/api/status`).
+- [ ] Do not hand-edit generated files; use `tools/`.
+- [ ] Ask before: factory reset, overwriting the screen, changing the firmware, initializing git, installing global dependencies.
+- [ ] If a new feature is added, update `README.md` and `docs/PROTOCOL.md`.
+- [ ] If an API route is added, document it in section 5.
+- [ ] If the protocol is changed, test it first with `tools/hidctl.py` or a read script before touching the UI.
+- [ ] Keep the UI in English, with the cream-and-ink palette and sharp corners.
 
 ---
 
-## 14. Fuentes y evidencia
+## 13. User context
 
-- Driver oficial: `C:\Users\Dan\AppData\Local\Programs\Attack Shark Driver v4\resources\app`.
+- Speaks Spanish.
+- Has the keyboard connected over USB.
+- Wants a lighter/faster app than the official driver.
+- They were already warned that the test image replaced the screen one.
+- They were offered packaging as an `.exe` and adding macros/per-key color as next steps.
+- They care about consumption: they prefer on-demand features and want to see CPU/RAM before deciding whether to use them.
+
+---
+
+## 14. Sources and evidence
+
+- Official driver: `C:\Users\Dan\AppData\Local\Programs\Attack Shark Driver v4\resources\app`.
 - Renderer: `dist/js/index.9b3cb33f.js`, `dist/js/f2bae3a7.js`, `dist/js/1bcd6146.js`, `dist/js/b3c17b87.js`.
-- Layout: `Common80_SG9045` (80 teclas + 3 segmentos de rueda).
-- Modelo: `yc3123_sg_sg9045_b_3m_1k_rgb_kb`, id `3461`.
-- Verificación HID directa con `HidD_GetFeature`/`HidD_SetFeature`.
-- No se usó el MCP de REA en esta sesión; se aplicó el enfoque de REA (artefacto instalado → análisis estático → verificación en runtime) con las herramientas normales y pruebas contra el hardware.
+- Layout: `Common80_SG9045` (80 keys + 3 wheel segments).
+- Model: `yc3123_sg_sg9045_b_3m_1k_rgb_kb`, id `3461`.
+- Direct HID verification with `HidD_GetFeature`/`HidD_SetFeature`.
+- The REA MCP was not used in this session; the REA approach was applied (installed artifact → static analysis → runtime verification) with the usual tools and hardware tests.
 
 ---
 
-**Si algo no cuadra, empieza por `/api/status` y por `docs/PROTOCOL.md`. La app es pequeña; el 90 % de los problemas van a estar en el HID o en el estado de la UI.**
+**If something does not add up, start with `/api/status` and `docs/PROTOCOL.md`. The app is small; 90 % of problems will be in the HID or in the UI state.**

@@ -1,5 +1,5 @@
-# Prototipos visuales
+# Visual prototypes
 
-`conceptos/` conserva el laboratorio visual que se usó para explorar temas y materiales antes de la interfaz actual. **No forma parte de la app**: el servidor solo publica `web/`, así que esta carpeta es un archivo de diseño.
+`conceptos/` keeps the visual lab that was used to explore themes and materials before the current interface. **It is not part of the app**: the server only publishes `web/`, so this folder is a design archive.
 
-Se puede abrir `conceptos/index.html` directamente en el navegador; usa rutas relativas al repositorio y no hace peticiones de red.
+`conceptos/index.html` can be opened directly in the browser; it uses paths relative to the repository and makes no network requests.

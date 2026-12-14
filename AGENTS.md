@@ -1,23 +1,25 @@
-# AGENTS.md — OpenKEY (Attack Shark X820 Ultra)
+# AGENTS.md — Harmony (Attack Shark X820 Ultra)
 
-Lee primero **`HANDOFF.md`**. Contiene el estado completo, la arquitectura, la API, el protocolo y los siguientes pasos. Después revisa `README.md` y `docs/PROTOCOL.md`.
+Read **`HANDOFF.md`** first. It holds the complete state, the architecture, the API, the protocol and the next steps. Then review `README.md` and `docs/PROTOCOL.md`.
 
-## Resumen
+## Summary
 
-- App local: backend Python (`butler/`) + UI web (`web/`). El paquete conserva el nombre `butler/` por compatibilidad histórica.
-- Sin Electron, sin dependencias externas; HID por `ctypes`.
-- El teclado es un Attack Shark X820 Ultra / AK820 Ultra por USB (`VID 0x3151`, `PID 0x5002`, chip YC3123).
-- El MVP ya funciona y está probado contra hardware.
-- La sincronización de música (`0x0F`) es **on-demand**: no hay hilo, captura ni tráfico HID cuando está detenida.
-- La **onda reactiva** («Water drop») usa el mismo `0x0F`, también on-demand, y lee la posición física de las teclas con `GetAsyncKeyState` (sin hook global ni dependencias externas).
-- La pantalla tiene **modo de reproducción** (`0x2F`): mantener la página o rotar automáticamente cada N segundos. OpenKEY fija la página después de subir para que un GIF no vuelva solo a una imagen anterior.
-- La versión empaquetada está en `dist\OpenKEY\OpenKEY.exe` (onedir, sin consola). Recompilar con `.\tools\build_exe.ps1`.
+- Local app: Python backend (`butler/`) + web UI (`web/`). The package keeps the name `butler/` for historical compatibility.
+- No Electron, no external dependencies; HID through `ctypes`.
+- The keyboard is an Attack Shark X820 Ultra / AK820 Ultra (`VID 0x3151`; PIDs `0x5056` wired, `0x5002` older firmware, `0x5052`/`0x5006` 2.4G dongle; chip YC3123). It works **wired and through the 2.4G dongle**.
+- The MVP already works and has been tested against hardware.
+- **Dynamic effects:** `Screen color` and `Music flow` are fed by the local `iot_manager` service of the official driver (`butler/iot_manager.py`, gRPC-Web on `127.0.0.1:6015`, `Origin: https://qmk.top`). On picking one, Harmony writes the effect over HID and starts the feature in `iot_manager`; any other effect stops it. `Music flow` reacts to the PC audio and the **Variant** buttons choose Upright, Separate or Intersect (Intersect by default). Harmony **does not capture screen or audio**.
+- **`iot_manager` services (autonomous):** Harmony starts by itself the *worker* each effect needs with the official `ControlService` RPC (`RHYTHM` :3839, `SCREEN_CAPTURE` :3840, `SYSTEM_INFO` :3850, `KEYBOARD_MONITOR` :3834, `COMMON_HID` :3838) and, if needed, `iot_manager_rs.exe` itself from `C:\Program Files\iot_manager`. The watcher checks it every few seconds while the effect is active. There is no need to open qmk.top or the official app. Diagnostics: `GET /api/iot` or `status.iotManager.services`; the startup console lists any missing *workers*.
+- Applying lighting is automatic: picking an effect or moving a control writes to the keyboard; a notice appears only if it fails. Before writing configuration over HID, Harmony pauses the `iot_manager` stream and resumes it afterwards.
+- Brightness is limited to **0–4**; the firmware does not accept 5 (the official driver clamps it to 4 as well).
+- The screen has a **playback mode** (`0x2F`): keep the page or rotate automatically every N seconds. Harmony pins the page after an upload so a GIF does not jump back to an earlier image on its own.
+- The packaged version is in `dist\Harmony\Harmony.exe` (onedir, no console). Rebuild with `.\tools\build_exe.ps1`.
 
-## Comandos útiles
+## Useful commands
 
 ```powershell
-cd <ruta-al-repositorio>
-python run.py --no-browser          # servidor en primer plano
+cd <repo-path>
+python run.py --no-browser          # server in the foreground
 python -m compileall -q butler run.py tools
 node --check web\app.js
 python -m unittest discover -s tests -v
@@ -25,7 +27,7 @@ python -m unittest discover -s tests -v
 Invoke-RestMethod http://127.0.0.1:8737/api/status
 ```
 
-Servidor actual: `http://127.0.0.1:8737/` (versión empaquetada `dist\OpenKEY\OpenKEY.exe`). Para desarrollo, cierra el exe y usa `python run.py`. Si no responde:
+Current server: `http://127.0.0.1:8737/` (packaged version `dist\Harmony\Harmony.exe`). For development, close the exe and use `python run.py`. If it does not respond:
 
 ```powershell
 $c = Get-NetTCPConnection -LocalPort 8737 -State Listen -ErrorAction SilentlyContinue
@@ -34,22 +36,23 @@ Start-Process 'pythonw' -ArgumentList 'run.py' `
   -WorkingDirectory (Get-Location) -WindowStyle Hidden
 ```
 
-## Reglas
+A new instance **reclaims the port** instead of skipping to the next one: if `/api/ping` answers as Harmony, it asks it to close (`POST /api/shutdown`) and, if it does not yield, terminates it; if another program holds the port, it uses the next free port. The single-file build is made with `.\tools\build_exe.ps1 -OneFile`.
 
-- **No editar a mano** `web/layout_ak820.json`, `web/keycodes.json` ni `data/*.json`; se generan con `tools/`.
-- **Preguntar antes de** reset de fábrica, sobrescribir la pantalla, actualizar firmware, inicializar git o instalar dependencias globales.
-- Mantener el **español como idioma por defecto**; al añadir textos, agregar la traducción inglesa en `web/i18n.js` y probar ambos idiomas. Mantener el estilo visual y los tres temas (`Grafito`, `Cobalto`, `Mercurio`).
-- Si agregas una ruta API o una función, actualiza `README.md`, `HANDOFF.md` y `docs/PROTOCOL.md`.
-- La app oficial puede estar abierta; recomendar cerrarla antes de escribir configuración y, especialmente, antes de usar la sincronización de música.
+## Rules
 
-## Prioridades siguientes
+- **Do not hand-edit** `web/layout_ak820.json`, `web/keycodes.json` or `data/*.json`; they are generated with `tools/`.
+- **Ask before** factory reset, overwriting the screen, updating firmware, initializing git or installing global dependencies.
+- Keep the **interface in English** and the palette of `web/style.css` (cream paper `#fefceb`, ink `#1d1d1b`, green `#44ca8b` for active states, yellow `#fbeb4e` for macros and highlights, orange `#fe5a2d` for hover and red `#e94325` only for errors and destructive actions), with `0px` corners, no gradients and the rolling text animation on hover. There is no i18n layer or theme picker.
+- If you add an API route or a feature, update `README.md`, `HANDOFF.md` and `docs/PROTOCOL.md`.
+- The official app may be open; recommend closing it before writing configuration. Harmony uses the official driver's `iot_manager` only for the dynamic effects; without it the rest of the app works the same.
 
-1. Probar en hardware las macros (`0x0B`/`0x8B`) y la restauración de keymaps.
-2. Dongle 2.4G.
-3. Selector de salida de audio para Música.
-4. Validar en hardware el GIF de 60 cuadros y el modo de reproducción `0x2F`.
-5. Actualizaciones parciales de la pantalla y patrones de prueba.
-6. Mejoras de UX y tests.
-7. Firmar `OpenKEY.exe` si se distribuye.
+## Next priorities
 
-Los detalles de implementación y las trampas del protocolo están en `HANDOFF.md` y `docs/PROTOCOL.md`.
+1. Validate the `iot_manager` bridge on hardware (`Screen color` and `Music flow`) over cable and over the 2.4G dongle.
+2. Test macros (`0x0B`/`0x8B`) and keymap restoration on hardware.
+3. Validate the 60-frame GIF and the `0x2F` playback mode on hardware.
+4. Partial screen updates and test patterns.
+5. UX improvements and tests.
+6. Sign `Harmony.exe` if it is distributed.
+
+Implementation details and protocol pitfalls are in `HANDOFF.md` and `docs/PROTOCOL.md`.
