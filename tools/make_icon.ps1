@@ -8,10 +8,10 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 if (-not (Test-Path $Source)) {
-    throw "No encontré el logo de origen: $Source"
+    throw "Source logo not found: $Source"
 }
 if (-not (Test-Path $WebDir)) {
-    throw "No encontré la carpeta web: $WebDir"
+    throw "Web folder not found: $WebDir"
 }
 
 Copy-Item -LiteralPath $Source -Destination (Join-Path $WebDir "logo.png") -Force
@@ -65,4 +65,4 @@ $writer.Flush()
 $writer.Dispose()
 $buffer.Dispose()
 
-Write-Host "Logo actualizado: $WebDir\logo.png y $WebDir\logo.ico"
+Write-Host "Logo updated: $WebDir\logo.png and $WebDir\logo.ico"

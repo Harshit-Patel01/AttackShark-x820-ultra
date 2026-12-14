@@ -1,6 +1,6 @@
 [
   {
-    "group": "Letras",
+    "group": "Letters",
     "keys": [
       {
         "hid": 4,
@@ -109,7 +109,7 @@
     ]
   },
   {
-    "group": "Números",
+    "group": "Numbers",
     "keys": [
       {
         "hid": 30,
@@ -207,7 +207,7 @@
     ]
   },
   {
-    "group": "Edición",
+    "group": "Editing",
     "keys": [
       {
         "hid": 41,
@@ -215,7 +215,7 @@
       },
       {
         "hid": 42,
-        "label": "Retroceso"
+        "label": "Backspace"
       },
       {
         "hid": 43,
@@ -223,11 +223,11 @@
       },
       {
         "hid": 44,
-        "label": "Espacio"
+        "label": "Space"
       },
       {
         "hid": 57,
-        "label": "Bloq Mayús"
+        "label": "Caps Lock"
       },
       {
         "hid": 40,
@@ -239,44 +239,44 @@
       },
       {
         "hid": 76,
-        "label": "Supr"
+        "label": "Delete"
       },
       {
         "hid": 74,
-        "label": "Inicio"
+        "label": "Home"
       },
       {
         "hid": 77,
-        "label": "Fin"
+        "label": "End"
       },
       {
         "hid": 75,
-        "label": "Re Pág"
+        "label": "PgUp"
       },
       {
         "hid": 78,
-        "label": "Av Pág"
+        "label": "PgDn"
       },
       {
         "hid": 70,
-        "label": "Impr Pant"
+        "label": "Print Screen"
       },
       {
         "hid": 71,
-        "label": "Bloq Despl"
+        "label": "Scroll Lock"
       },
       {
         "hid": 72,
-        "label": "Pausa"
+        "label": "Pause"
       },
       {
         "hid": 101,
-        "label": "Menú contextual"
+        "label": "Menu"
       }
     ]
   },
   {
-    "group": "Flechas",
+    "group": "Arrows",
     "keys": [
       {
         "hid": 80,
@@ -297,7 +297,7 @@
     ]
   },
   {
-    "group": "Símbolos",
+    "group": "Symbols",
     "keys": [
       {
         "hid": 53,
@@ -346,48 +346,48 @@
     ]
   },
   {
-    "group": "Modificadores",
+    "group": "Modifiers",
     "keys": [
       {
         "hid": 224,
-        "label": "Ctrl izq"
+        "label": "Left Ctrl"
       },
       {
         "hid": 225,
-        "label": "Shift izq"
+        "label": "Left Shift"
       },
       {
         "hid": 226,
-        "label": "Alt izq"
+        "label": "Left Alt"
       },
       {
         "hid": 227,
-        "label": "Win izq"
+        "label": "Left Win"
       },
       {
         "hid": 228,
-        "label": "Ctrl der"
+        "label": "Right Ctrl"
       },
       {
         "hid": 229,
-        "label": "Shift der"
+        "label": "Right Shift"
       },
       {
         "hid": 230,
-        "label": "Alt der"
+        "label": "Right Alt"
       },
       {
         "hid": 231,
-        "label": "Win der"
+        "label": "Right Win"
       }
     ]
   },
   {
-    "group": "Teclado numérico",
+    "group": "Numpad",
     "keys": [
       {
         "hid": 83,
-        "label": "Bloq Num"
+        "label": "Num Lock"
       },
       {
         "hid": 84,
@@ -456,72 +456,72 @@
     ]
   },
   {
-    "group": "Multimedia",
+    "group": "Media",
     "keys": [
       {
         "hid": 50391552,
-        "label": "Volumen -"
+        "label": "Volume -"
       },
       {
         "hid": 50389504,
-        "label": "Silenciar"
+        "label": "Mute"
       },
       {
         "hid": 50391296,
-        "label": "Volumen +"
+        "label": "Volume +"
       },
       {
         "hid": 50384128,
-        "label": "Reproducir / Pausa"
+        "label": "Play / Pause"
       },
       {
         "hid": 50378240,
-        "label": "Pista anterior"
+        "label": "Previous track"
       },
       {
         "hid": 50377984,
-        "label": "Pista siguiente"
+        "label": "Next track"
       },
       {
         "hid": 50378496,
-        "label": "Detener"
+        "label": "Stop"
       },
       {
         "hid": 50369025,
-        "label": "Calculadora"
+        "label": "Calculator"
       },
       {
         "hid": 50340098,
-        "label": "Buscar"
+        "label": "Search"
       },
       {
         "hid": 50365185,
-        "label": "Música"
+        "label": "Music"
       }
     ]
   },
   {
-    "group": "Sistema",
+    "group": "System",
     "keys": [
       {
         "hid": 168361984,
-        "label": "LED encendido/apagado"
+        "label": "LED on/off"
       },
       {
         "hid": 218169344,
-        "label": "Cambiar modo LED"
+        "label": "Cycle LED mode"
       },
       {
         "hid": 134218496,
-        "label": "Cambiar perfil"
+        "label": "Switch profile"
       },
       {
         "hid": 168689664,
-        "label": "Volumen / Brillo"
+        "label": "Volume / Brightness"
       },
       {
         "hid": 168558592,
-        "label": "Ahorro de energía"
+        "label": "Power save"
       }
     ]
   }

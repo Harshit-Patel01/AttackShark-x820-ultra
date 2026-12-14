@@ -17,108 +17,25 @@ const state = {
   keyWriting: false,
   keyAssignMode: "key",
   capturingKey: false,
-  music: { running: false, timer: null, polling: false, configTimer: null },
-  ripple: { running: false, timer: null, polling: false, configTimer: null },
   screen: { fit: "cover", rotate: 0, rawFile: null, playing: true, frameIndex: 0 },
   macros: { slot: 0, macro: { repeat: 1, events: [] }, names: {}, recording: false, recordStart: 0, recordLast: 0, recordEvents: [] },
 };
 
 const PAGE_META = {
-  overview: ["Resumen", "Todo lo importante del teclado, de un vistazo."],
-  lighting: ["Iluminación", "Efectos del firmware, onda reactiva Water drop y pintura tecla por tecla."],
-  music: ["Música", "Sincronización de audio en tiempo real, solo mientras está activa."],
-  screen: ["Pantalla", "Sube una imagen o GIF de 128×128, sincroniza el reloj y controla la reproducción."],
-  keys: ["Teclas", "Remapea teclas, combinaciones o macros y respalda tus perfiles."],
-  macros: ["Macros", "Graba o edita hasta 50 secuencias en la memoria del teclado."],
-  settings: ["Ajustes", "Rendimiento, perfiles, suspensión y opciones del firmware."],
+  overview: ["Overview", "Everything that matters about the keyboard, at a glance."],
+  lighting: ["Lighting", "Firmware effects, directions and per-key painting."],
+  screen: ["Screen", "Upload a 128×128 image or GIF, sync the clock and control playback."],
+  keys: ["Keys", "Remap keys, combos or macros and back up your profiles."],
+  macros: ["Macros", "Record or edit up to 50 sequences in the keyboard memory."],
+  settings: ["Settings", "Performance, profiles, sleep and firmware options."],
 };
-
-const THEME_KEY = "openkey.theme.v1";
-const LANGUAGE_KEY = "openkey.language.v1";
-const THEMES = new Set(["grafito", "cobalto", "mercurio"]);
-
-function queryParam(name) {
-  try {
-    return new URLSearchParams(location.search).get(name);
-  } catch {
-    return null;
-  }
-}
-
-function clearQueryParam(name) {
-  try {
-    const url = new URL(location.href);
-    if (!url.searchParams.has(name)) return;
-    url.searchParams.delete(name);
-    history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  } catch { /* ignore */ }
-}
-
-function initialTheme() {
-  const query = (queryParam("theme") || "").toLowerCase();
-  if (THEMES.has(query)) return query;
-  try {
-    const saved = localStorage.getItem(THEME_KEY);
-    if (THEMES.has(saved)) return saved;
-  } catch { /* ignore */ }
-  return "grafito";
-}
-
-function initialLanguage() {
-  const query = (queryParam("lang") || "").toLowerCase();
-  if (query === "en") return "en";
-  try {
-    if (localStorage.getItem(LANGUAGE_KEY) === "en") return "en";
-  } catch { /* ignore */ }
-  return "es";
-}
-
-function applyTheme(theme, persist = true) {
-  const next = THEMES.has(theme) ? theme : "grafito";
-  document.documentElement.dataset.theme = next;
-  if (persist) {
-    try { localStorage.setItem(THEME_KEY, next); } catch { /* ignore */ }
-    clearQueryParam("theme");
-  }
-  $$("#themeOptions .theme-option").forEach((button) => {
-    const active = button.dataset.themeValue === next;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-checked", String(active));
-  });
-}
-
-function applyLanguage(language, { announce = false } = {}) {
-  const next = language === "en" ? "en" : "es";
-  $("#languageSelect").value = next;
-  document.documentElement.lang = next;
-  if (window.OpenKEYi18n) {
-    window.OpenKEYi18n.setLanguage(next);
-  } else {
-    try { localStorage.setItem(LANGUAGE_KEY, next); } catch { /* ignore */ }
-  }
-  clearQueryParam("lang");
-  if (announce) toast("Idioma actualizado.", "ok");
-}
-
-function bindAppearance() {
-  applyTheme(initialTheme(), false);
-  const select = $("#languageSelect");
-  select.value = initialLanguage();
-  $$("#themeOptions .theme-option").forEach((button) => {
-    button.addEventListener("click", () => {
-      applyTheme(button.dataset.themeValue);
-      toast("Tema aplicado.", "ok");
-    });
-  });
-  select.addEventListener("change", () => applyLanguage(select.value, { announce: true }));
-}
 
 /* ------------------------------------------------------------------ utils */
 function toast(message, type = "ok", title = null) {
   const box = $("#toasts");
   const el = document.createElement("div");
   el.className = `toast toast--${type}`;
-  el.innerHTML = `<div>${title ? `<b>${escapeHtml(title)}</b><br>` : ""}${escapeHtml(message)}</div><button class="close" aria-label="Cerrar">×</button>`;
+  el.innerHTML = `<div>${title ? `<b>${escapeHtml(title)}</b><br>` : ""}${escapeHtml(message)}</div><button class="close" aria-label="Close">×</button>`;
   box.appendChild(el);
   const close = () => el.remove();
   el.querySelector(".close").addEventListener("click", close);
@@ -129,7 +46,31 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function setButtonBusy(button, busy, label = "Procesando…") {
+/* Rolling labels: each character gets a duplicate that slides up on hover. */
+function initTextRoll() {
+  $$("[data-roll]").forEach((el) => {
+    if (el.dataset.rollReady) return;
+    const text = el.textContent.trim();
+    if (!text) return;
+    el.dataset.rollReady = "1";
+    el.setAttribute("aria-label", text);
+    el.textContent = "";
+    [...text].forEach((ch, i) => {
+      const wrap = document.createElement("span");
+      wrap.className = "roll-ch";
+      wrap.style.setProperty("--i", String(i));
+      wrap.setAttribute("aria-hidden", "true");
+      for (let copy = 0; copy < 2; copy++) {
+        const glyph = document.createElement("i");
+        glyph.textContent = ch === " " ? "\u00a0" : ch;
+        wrap.append(glyph);
+      }
+      el.append(wrap);
+    });
+  });
+}
+
+function setButtonBusy(button, busy, label = "Working…") {
   if (busy) {
     button.dataset.idleLabel = button.textContent;
     button.textContent = label;
@@ -142,15 +83,15 @@ function setButtonBusy(button, busy, label = "Procesando…") {
 }
 
 const PRETTY_LABELS = {
-  "(space)": "Espacio",
-  "BackSpace": "Retroceso",
-  "Caps Lock": "Bloq Mayús",
-  "r_Ctrl": "Ctrl der",
-  "r_Shift": "Shift der",
-  "r_Alt": "Alt der",
-  "r_Win": "Win der",
-  "Page\nUp": "Re Pág",
-  "Page\nDown": "Av Pág",
+  "(space)": "Space",
+  "BackSpace": "Backspace",
+  "Caps Lock": "Caps Lock",
+  "r_Ctrl": "Right Ctrl",
+  "r_Shift": "Right Shift",
+  "r_Alt": "Right Alt",
+  "r_Win": "Right Win",
+  "Page\nUp": "PgUp",
+  "Page\nDown": "PgDn",
 };
 
 function pretty(label) {
@@ -183,7 +124,7 @@ function minutes(seconds) {
   return Math.max(0, Math.round((Number(seconds) || 0) / 60));
 }
 
-function confirmDialog(title, text, okLabel = "Continuar") {
+function confirmDialog(title, text, okLabel = "Continue") {
   return new Promise((resolve) => {
     const dlg = $("#confirmDialog");
     $("#confirmTitle").textContent = title;
@@ -207,7 +148,7 @@ function setPage(name) {
     if (active) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${name}`));
-  const [title, subtitle] = PAGE_META[name] || ["OpenKEY", ""];
+  const [title, subtitle] = PAGE_META[name] || ["Harmony", ""];
   $("#pageTitle").textContent = title;
   $("#pageSubtitle").textContent = subtitle;
   if (name === "lighting") {
@@ -221,8 +162,7 @@ function setPage(name) {
     state.macros.loaded = true;
     readMacroFromKeyboard(true);
   }
-  scheduleMusicPoll();
-  scheduleRipplePoll();
+  scheduleScreenColorPoll();
 }
 
 $$(".nav-item").forEach((b) => b.addEventListener("click", () => setPage(b.dataset.page)));
@@ -235,9 +175,10 @@ async function loadStatus(fillForms = true) {
     state.status = s;
     try {
       renderStatus(fillForms);
+      if (s?.iotManager) renderIotManager(s.iotManager);
     } catch (err) {
       console.error("renderStatus failed", err);
-      toast("Error dibujando el estado: " + err.message, "err");
+      toast("Could not render status: " + err.message, "err");
     }
     return s;
   } catch (err) {
@@ -253,9 +194,9 @@ function renderStatus(fillForms = true) {
   const connBadge = $("#connBadge");
   connBadge.className = `conn ${connected ? "conn--on" : "conn--off"}`;
   $("#connText").textContent = connected
-    ? `${s.product || "X820 Ultra"} · ${s.usbVersion ? "USB" : "conectado"}`
-    : (s.error ? "No detectado" : "Buscando…");
-  $("#devicePill").textContent = connected ? `${s.product || "X820 Ultra"} · USB` : "Sin conexión";
+    ? `${s.product || "X820 Ultra"} · ${s.usbVersion ? "USB" : "connected"}`
+    : (s.error ? "Not detected" : "Searching…");
+  $("#devicePill").textContent = connected ? `${s.product || "X820 Ultra"} · USB` : "Offline";
   $("#devicePill").className = `pill ${connected ? "on" : "off"}`;
   $("#offlineBanner").classList.toggle("hidden", connected);
 
@@ -269,7 +210,7 @@ function renderStatus(fillForms = true) {
 
   $("#heroName").textContent = s.product || "X820 Ultra";
   $("#heroConn").textContent = "USB";
-  $("#heroProfile").textContent = `Perfil ${s.profile ?? 0}`;
+  $("#heroProfile").textContent = `Profile ${s.profile ?? 0}`;
   $("#heroRate").textContent = s.reportRate ? `${s.reportRate} Hz` : "— Hz";
   $("#heroDebounce").textContent = s.debounce != null ? `Debounce ${s.debounce} ms` : "Debounce —";
 
@@ -280,7 +221,7 @@ function renderStatus(fillForms = true) {
   $("#statLight").textContent = s.light?.label || "—";
   $("#statSideLight").textContent = s.sideLight?.label || "—";
 
-  $("#statusStamp").textContent = new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+  $("#statusStamp").textContent = new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
   $("#kvProduct").textContent = s.product || "—";
   $("#kvVidPid").textContent = s.vid ? `${s.vid.toUpperCase()} / ${s.pid.toUpperCase()}` : "—";
   $("#kvOled").textContent = s.oled?.oled ? `0x${Number(s.oled.oled).toString(16).toUpperCase()}` : "—";
@@ -347,6 +288,75 @@ const LIGHT_CATEGORIES = {
 
 let activeEffectCat = "all";
 
+/**
+ * Music follow defaults to the "Intersect" pattern (firmware option 2), the
+ * left-to-right bar layout used by the official site. When the user moves on to
+ * another effect and comes back, they get Intersect again; they can still pick
+ * Upright or Separate with the Variant control.
+ */
+function primeMusicPattern(prefix, previousMode, nextMode) {
+  if (!modeIsMusic(nextMode) || modeIsMusic(previousMode)) return;
+  const isSide = prefix === "side";
+  const option = isSide ? $("#sideOption") : $("#mainOption");
+  if (!option || Number(option.value) !== 0) return;
+  option.value = "2";
+}
+
+function modeIsMusic(mode) {
+  return mode === "LightMusicFollow2" || mode === "LightMusicFollow3";
+}
+
+/* Vendor option names per effect (0x07 option nibble), in device order. */
+const LIGHT_OPTION_LABELS = {
+  LightWave: ["Right", "Left", "Down", "Up"],
+  LightSnake: ["Z shape", "Loop"],
+  LightKaleidoscope: ["Outward", "Inward"],
+  LightLineWave: ["Right", "Left"],
+  LightCircleWave: ["Counter-clockwise", "Clockwise"],
+  LightFireWorks: ["Right", "Left"],
+  LightUserPicture: ["Image 1", "Image 2", "Image 3", "Image 4", "Image 5"],
+  LightMusicFollow2: ["Upright", "Separate", "Intersect"],
+  LightMusicFollow3: ["Upright", "Separate", "Intersect"],
+};
+
+/* Each firmware effect maps to one preview family (see style.css). */
+const LIGHT_PREVIEW = {
+  LightOff: "off",
+  LightAlwaysOn: "fixed",
+  LightUserColor: "fixed",
+  LightUserPicture: "picture",
+  LightBreath: "breath",
+  LightNeon: "spectrum",
+  LightWave: "wave",
+  LightRipple: "ripple",
+  LightRaindrop: "rain",
+  LightSnake: "snake",
+  LightPressAction: "press",
+  LightConverage: "cover",
+  LightSineWave: "sine",
+  LightKaleidoscope: "kaleido",
+  LightLineWave: "line",
+  LightLaser: "press",
+  LightCircleWave: "circle",
+  LightDazzing: "dazzle",
+  LightRainDown: "rain",
+  LightMeteor: "meteor",
+  LightPressActionOff: "press",
+  LightMusicFollow3: "music",
+  LightScreenColor: "screen",
+  LightMusicFollow2: "music",
+  LightTrain: "train",
+  LightFireWorks: "fireworks",
+};
+
+const PREVIEW_DEFAULT_MESSAGE = "Approximate simulation · does not change the keyboard";
+const LIGHT_PREVIEW_NOTES = {
+  picture: "The keyboard paints its stored image in cyan; the colour field is ignored.",
+  music: "Audio-driven by iot_manager · Variant picks Upright, Separate or Intersect.",
+  screen: "Mirrors the display while iot_manager is running; otherwise a dim white frame.",
+  press: "Simulated flashes; the real effect reacts to the keys you press.",
+};
+
 function fillModeSelect(sel, modes) {
   sel.innerHTML = modes.map((m) => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.label)}</option>`).join("");
   if (sel.id === "mainMode") renderEffectGrid();
@@ -368,8 +378,11 @@ function renderEffectGrid() {
     btn.setAttribute("aria-selected", String(mode.name === current));
     btn.innerHTML = `<span>${escapeHtml(mode.label)}</span><i class="effect-dot"></i>`;
     btn.addEventListener("click", () => {
+      const previous = $("#mainMode").value;
       $("#mainMode").value = mode.name;
+      primeMusicPattern("main", previous, mode.name);
       updateLightPreview("main");
+      applyLightNow("main");
     });
     grid.appendChild(btn);
   }
@@ -383,9 +396,7 @@ function bindLightingTabs() {
       b.setAttribute("aria-selected", String(on));
     });
     $("#lightingPaneEffects")?.classList.toggle("active", target === "effects");
-    $("#lightingPaneRipple")?.classList.toggle("active", target === "ripple");
     $("#lightingPanePerKey")?.classList.toggle("active", target === "perkey");
-    scheduleRipplePoll();
     return target;
   };
   window.setLightingTab = (target) => {
@@ -413,6 +424,7 @@ function bindLightingTabs() {
       $("#mainColorHex").value = hex.toUpperCase();
       $("#mainDazzle").checked = false;
       updateLightPreview("main");
+      applyLightNow("main");
     });
   });
 }
@@ -429,7 +441,6 @@ function setLightForm(prefix, data) {
   const option = isSide ? $("#sideOption") : $("#mainOption");
   const brightOut = isSide ? $("#sideBrightOut") : $("#mainBrightOut");
   const speedOut = isSide ? $("#sideSpeedOut") : $("#mainSpeedOut");
-  const optionOut = isSide ? $("#sideOptionOut") : $("#mainOptionOut");
   const rawSel = isSide ? "#sideLightRaw" : "#mainLightRaw";
 
   modeSel.value = data.mode;
@@ -441,7 +452,6 @@ function setLightForm(prefix, data) {
   option.value = data.option ?? 0;
   brightOut.textContent = bright.value;
   speedOut.textContent = speed.value;
-  optionOut.textContent = option.value;
   if (data.raw != null) $(rawSel).textContent = data.raw;
   updateLightPreview(prefix);
 }
@@ -464,24 +474,40 @@ function updateLightPreview(prefix) {
   const isSide = prefix === "side";
   const color = (isSide ? $("#sideColor") : $("#mainColor")).value;
   const mode = (isSide ? $("#sideMode") : $("#mainMode")).value;
-  $(isSide ? "#sideMusicNote" : "#mainMusicNote").classList.toggle("hidden", !["LightMusicFollow2", "LightMusicFollow3"].includes(mode));
+  const brightInput = isSide ? $("#sideBright") : $("#mainBright");
+  const speedInput = isSide ? $("#sideSpeed") : $("#mainSpeed");
   const preview = isSide ? $("#sidePreview") : $("#mainPreview");
-  preview.style.setProperty("--preview", color);
-  if (isSide) {
-    preview.querySelector("span").style.opacity = mode === "LightOff" ? "0.06" : "0.9";
-    return;
-  }
-  const effects = { LightOff: "off", LightAlwaysOn: "fixed", LightUserColor: "fixed",
-    LightBreath: "breath", LightNeon: "spectrum", LightWave: "wave", LightSnake: "snake" };
-  const effect = effects[mode] || "unknown";
-  preview.dataset.effect = effect;
-  preview.style.setProperty("--brightness", String(Number($("#mainBright").value) / 5));
-  const scale = Math.max(0.25, Math.min(4, Number($("#previewScale")?.value) || DEFAULT_PREVIEW_SCALE));
-  preview.style.setProperty("--duration", `${Math.max(0.1, (5.5 - Number($("#mainSpeed").value)) / scale)}s`);
-  $("#previewMessage").textContent = effect === "unknown"
-    ? "Vista previa no disponible para este efecto"
-    : "Simulación aproximada · no modifica el teclado";
 
+  const note = $(isSide ? "#sideMusicNote" : "#mainMusicNote");
+  const musicMode = mode === "LightMusicFollow2";
+  if (isSide) {
+    note.classList.toggle("hidden", !musicMode);
+  } else {
+    const special = mode === "LightScreenColor"
+      ? "Screen color mirrors the display while the local iot_manager service is running; without it the keyboard shows a dim white frame."
+      : (musicMode
+        ? "Music flow reacts to this PC's audio through iot_manager. Variant picks Upright, Separate or Intersect (left-to-right bars); Intersect is the default."
+        : null);
+    note.classList.toggle("hidden", !special);
+    if (special) note.textContent = special;
+  }
+
+  const family = LIGHT_PREVIEW[mode] || "fixed";
+  preview.dataset.effect = family;
+  preview.style.setProperty("--preview", mode === "LightUserPicture" ? "#00c8c8" : color);
+  const brightness = Math.max(0, Math.min(4, Number(brightInput.value) || 0));
+  preview.style.setProperty("--brightness", String(brightness / 4));
+
+  const scale = Math.max(0.25, Math.min(4, Number($("#previewScale")?.value) || DEFAULT_PREVIEW_SCALE));
+  const speed = Math.max(0, Math.min(4, Number(speedInput.value) || 0));
+  preview.style.setProperty("--duration", `${Math.max(0.1, (5.5 - speed) / scale)}s`);
+
+  const names = LIGHT_OPTION_LABELS[mode];
+  renderVariantButtons(prefix, names);
+
+  if (isSide) return;
+
+  $("#previewMessage").textContent = LIGHT_PREVIEW_NOTES[family] || PREVIEW_DEFAULT_MESSAGE;
   // Sync effect chip selection & dim controls that do not apply to this mode
   $$("#mainEffectGrid .effect-chip").forEach((chip) => {
     const on = chip.dataset.mode === mode;
@@ -493,6 +519,42 @@ function updateLightPreview(prefix) {
   $("#mainColorBox")?.classList.toggle("is-dimmed", noColor);
   $("#mainBrightField")?.classList.toggle("is-dimmed", mode === "LightOff");
   $("#mainSpeedField")?.classList.toggle("is-dimmed", noSpeed);
+  $("#mainOptionField")?.classList.toggle("is-dimmed", !names);
+}
+
+function renderVariantButtons(prefix, names) {
+  const isSide = prefix === "side";
+  const box = isSide ? $("#sideOptionButtons") : $("#mainOptionButtons");
+  const hidden = isSide ? $("#sideOption") : $("#mainOption");
+  if (!box || !hidden) return;
+  const labels = names || LIGHT_OPTION_LABELS[(isSide ? $("#sideMode") : $("#mainMode")).value];
+  box.replaceChildren();
+  if (!labels) {
+    const empty = document.createElement("span");
+    empty.className = "variant-empty";
+    empty.textContent = "No variants";
+    box.append(empty);
+    return;
+  }
+  const current = Number(hidden.value) || 0;
+  labels.forEach((label, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `variant-btn${current === index ? " active" : ""}`;
+    button.textContent = label;
+    button.setAttribute("aria-pressed", String(current === index));
+    button.addEventListener("click", () => {
+      hidden.value = String(index);
+      [...box.children].forEach((child) => {
+        const on = child === button;
+        child.classList.toggle("active", on);
+        child.setAttribute("aria-pressed", String(on));
+      });
+      updateLightPreview(prefix);
+      applyLightNow(prefix);
+    });
+    box.append(button);
+  });
 }
 
 function loadPreviewScale() {
@@ -501,7 +563,7 @@ function loadPreviewScale() {
   if (!input || !output) return;
   let value = DEFAULT_PREVIEW_SCALE;
   try {
-    const saved = Number(localStorage.getItem("openkey.previewScale.v1"));
+    const saved = Number(localStorage.getItem("harmony.previewScale.v1"));
     if (Number.isFinite(saved) && saved >= 0.25 && saved <= 4) value = saved;
   } catch { /* localStorage unavailable */ }
   input.value = String(value);
@@ -509,7 +571,7 @@ function loadPreviewScale() {
   input.addEventListener("input", () => {
     const current = Math.max(0.25, Math.min(4, Number(input.value) || DEFAULT_PREVIEW_SCALE));
     output.textContent = `${current.toFixed(2)}×`;
-    try { localStorage.setItem("openkey.previewScale.v1", String(current)); } catch { /* ignore */ }
+    try { localStorage.setItem("harmony.previewScale.v1", String(current)); } catch { /* ignore */ }
     updateLightPreview("main");
   });
   updateLightPreview("main");
@@ -528,10 +590,36 @@ function buildLightPreview() {
     element.style.top = `${100 * key.y / layout.height}%`;
     element.style.width = `${100 * key.w / layout.width}%`;
     element.style.height = `${100 * key.h / layout.height}%`;
-    element.style.setProperty("--phase", `${-(key.x / layout.width) * 4}s`);
+    const nx = key.x / layout.width;
+    const ny = key.y / layout.height;
+    const dx = (nx + key.w / layout.width / 2) - 0.5;
+    const dy = ((ny + key.h / layout.height / 2) - 0.5) * 0.55;
+    const distance = Math.min(1, Math.hypot(dx, dy) * 2);
+    element.style.setProperty("--phase", `${-(nx * 4)}s`);
+    element.style.setProperty("--x", nx.toFixed(4));
+    element.style.setProperty("--y", ny.toFixed(4));
+    element.style.setProperty("--d", distance.toFixed(4));
+    element.style.setProperty("--rnd", ((Math.sin(nx * 91.7 + ny * 47.3) + 1) / 2).toFixed(4));
     preview.appendChild(element);
   }
   updateLightPreview("main");
+}
+
+const SIDE_PREVIEW_CELLS = 18;
+
+function buildSidePreview() {
+  const preview = $("#sidePreview");
+  if (!preview || preview.children.length) return;
+  for (let i = 0; i < SIDE_PREVIEW_CELLS; i++) {
+    const cell = document.createElement("span");
+    cell.className = "strip-cell";
+    cell.style.left = `${(100 * i) / SIDE_PREVIEW_CELLS}%`;
+    cell.style.width = `${100 / SIDE_PREVIEW_CELLS}%`;
+    cell.style.setProperty("--phase", `${-(i / SIDE_PREVIEW_CELLS) * 4}s`);
+    cell.style.setProperty("--rnd", ((Math.sin(i * 12.9898) + 1) / 2).toFixed(4));
+    preview.appendChild(cell);
+  }
+  updateLightPreview("side");
 }
 
 function buildHeroKeyboard() {
@@ -560,28 +648,29 @@ function buildHeroKeyboard() {
 }
 
 function bindLightPreset() {
-  const storageKey = "openkey.lightPreset.v1";
+  const storageKey = "harmony.lightPreset.v1";
   const load = $("#loadLightPreset");
   try { load.disabled = !localStorage.getItem(storageKey); } catch { load.disabled = true; }
   $("#saveLightPreset").addEventListener("click", () => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(readLightForm("main")));
       load.disabled = false;
-      toast("Preajuste guardado en este navegador.", "ok");
-    } catch { toast("No se pudo guardar el preajuste en este navegador.", "err"); }
+      toast("Preset saved in this browser.", "ok");
+    } catch { toast("Could not save the preset in this browser.", "err"); }
   });
   load.addEventListener("click", () => {
     try {
       const preset = JSON.parse(localStorage.getItem(storageKey));
       if (!preset || !state.meta?.lightModes.some((m) => m.name === preset.mode) ||
           !Number.isInteger(preset.rgb) || preset.rgb < 0 || preset.rgb > 0xffffff ||
-          !Number.isInteger(preset.brightness) || preset.brightness < 0 || preset.brightness > 5 ||
+          !Number.isInteger(preset.brightness) || preset.brightness < 0 || preset.brightness > 4 ||
           !Number.isInteger(preset.speed) || preset.speed < 0 || preset.speed > 4 ||
           !Number.isInteger(preset.option) || preset.option < 0 || preset.option > 15 ||
-          typeof preset.dazzle !== "boolean") throw new Error("Preajuste no válido");
+          typeof preset.dazzle !== "boolean") throw new Error("Invalid preset");
       setLightForm("main", preset);
-      toast("Preajuste cargado. Pulsa Aplicar iluminación para enviarlo al teclado.", "ok");
-    } catch { toast("No se pudo cargar el preajuste.", "err"); }
+      applyLightNow("main");
+      toast("Preset loaded and sent to the keyboard.", "ok");
+    } catch { toast("Could not load the preset.", "err"); }
   });
 }
 
@@ -614,7 +703,7 @@ function bindColorEditor() {
     $("#paintBrush").disabled = busy;
     $("#paintErase").disabled = busy;
     empty.classList.toggle("hidden", !!colors);
-    if (!busy) status.textContent = colors ? (dirty ? "Cambios sin aplicar" : "Colores leídos") : "Sin leer";
+    if (!busy) status.textContent = colors ? (dirty ? "Unapplied changes" : "Colors read") : "Not read";
   }
 
   for (const key of keys) {
@@ -655,91 +744,213 @@ function bindColorEditor() {
   }
   fill.addEventListener("click", () => { for (const index of editable) paint(index); });
   read.addEventListener("click", async () => {
-    if (colors && colors.some((byte, i) => byte !== original[i]) && !await confirmDialog("Descartar cambios", "Se perderán los colores que todavía no aplicaste.", "Leer del teclado")) return;
-    busy = true; status.textContent = "Leyendo colores…"; update();
+    if (colors && colors.some((byte, i) => byte !== original[i]) && !await confirmDialog("Discard changes", "Colors you have not applied yet will be lost.", "Read from keyboard")) return;
+    busy = true; status.textContent = "Reading colors…"; update();
     try {
       const data = await api("/api/key-colors");
       const bytes = Uint8Array.from(atob(data.data), (c) => c.charCodeAt(0));
-      if (bytes.length !== 384) throw new Error("La respuesta de colores está incompleta");
+      if (bytes.length !== 384) throw new Error("The color response is incomplete");
       original = bytes; colors = bytes.slice();
-    } catch (err) { toast(err.message, "err", "No se pudieron leer los colores"); }
+    } catch (err) { toast(err.message, "err", "Could not read the colors"); }
     finally { busy = false; update(); }
   });
   apply.addEventListener("click", async () => {
     if (!colors || !original || busy) return;
-    busy = true; status.textContent = "Aplicando colores…"; update();
+    busy = true; status.textContent = "Applying colors…"; update();
     try {
       const data = await api("/api/key-colors", { method: "POST", body: { original: toBase64(original), data: toBase64(colors) } });
       original = colors.slice();
       if (state.status) state.status.light = data.light;
       setLightForm("main", data.light);
       $("#statLight").textContent = data.light?.label || "—";
-      toast("Colores aplicados y verificados.", "ok");
+      toast("Colors applied and verified.", "ok");
     } catch (err) {
       original = null; colors = null;
-      toast(err.message + " Vuelve a leer los colores antes de continuar.", "err", "No se pudo confirmar el cambio");
+      toast(err.message + " Read the colors again before continuing.", "err", "Could not confirm the change");
     } finally { busy = false; update(); }
   });
   update();
 }
 
-function bindLightForm(prefix, applyBtn, resetBtn) {
+const lightAppliers = {};
+
+function applyLightNow(prefix) {
+  return lightAppliers[prefix]?.();
+}
+
+function bindLightForm(prefix, resetBtn) {
   const isSide = prefix === "side";
   const color = isSide ? $("#sideColor") : $("#mainColor");
   const hex = isSide ? $("#sideColorHex") : $("#mainColorHex");
   const bright = isSide ? $("#sideBright") : $("#mainBright");
   const speed = isSide ? $("#sideSpeed") : $("#mainSpeed");
-  const option = isSide ? $("#sideOption") : $("#mainOption");
   const brightOut = isSide ? $("#sideBrightOut") : $("#mainBrightOut");
   const speedOut = isSide ? $("#sideSpeedOut") : $("#mainSpeedOut");
-  const optionOut = isSide ? $("#sideOptionOut") : $("#mainOptionOut");
+  const rawOut = isSide ? $("#sideLightRaw") : $("#mainLightRaw");
   const mode = isSide ? $("#sideMode") : $("#mainMode");
 
-  color.addEventListener("input", () => { hex.value = color.value.toUpperCase(); updateLightPreview(prefix); });
-  hex.addEventListener("change", () => {
-    if (/^#[0-9a-f]{6}$/i.test(hex.value)) {
-      color.value = hex.value;
-      updateLightPreview(prefix);
-    } else {
-      hex.value = color.value.toUpperCase();
-    }
-  });
-  bright.addEventListener("input", () => { brightOut.textContent = bright.value; updateLightPreview(prefix); });
-  speed.addEventListener("input", () => { speedOut.textContent = speed.value; updateLightPreview(prefix); });
-  option.addEventListener("input", () => { optionOut.textContent = option.value; });
-  mode.addEventListener("change", () => updateLightPreview(prefix));
+  let applying = false;
+  let pending = false;
+  let timer = null;
+  let flashTimer = null;
+  let sequence = 0;
+  let lastMode = mode.value;
 
-  applyBtn.addEventListener("click", async () => {
-    setButtonBusy(applyBtn, true, "Aplicando…");
+  async function apply() {
+    if (applying) { pending = true; return; }
+    applying = true;
+    const request = ++sequence;
     try {
       const data = await api(isSide ? "/api/side-light" : "/api/light", { method: "POST", body: readLightForm(prefix) });
       const light = isSide ? data.sideLight : data.light;
-      if (light) setLightForm(prefix, light);
+      // Only mirror the read-back when nothing newer is queued, so a slow reply
+      // cannot bounce the form back to the previous effect.
+      if (light && request === sequence && !pending) setLightForm(prefix, light);
       if (state.status) {
         if (isSide) state.status.sideLight = light; else state.status.light = light;
         $("#statLight").textContent = state.status.light?.label || "—";
         $("#statSideLight").textContent = state.status.sideLight?.label || "—";
       }
-      toast(isSide ? "Luz lateral aplicada." : "Iluminación aplicada.", "ok");
+      if (data.iotManager) renderIotManager(data.iotManager);
+      rawOut.dataset.state = "sent";
+      clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => { delete rawOut.dataset.state; }, 900);
     } catch (err) {
-      toast(err.message, "err", "No se pudo aplicar");
+      toast(err.message, "err", "Could not apply");
     } finally {
-      setButtonBusy(applyBtn, false);
+      applying = false;
+      if (pending) { pending = false; schedule(60); }
+    }
+  }
+
+  function schedule(delay = 220) {
+    clearTimeout(timer);
+    timer = setTimeout(apply, delay);
+  }
+
+  lightAppliers[prefix] = apply;
+
+  // Sliders: preview while dragging, write once the value settles.
+  for (const [input, out] of [[bright, brightOut], [speed, speedOut]]) {
+    input.addEventListener("input", () => {
+      out.textContent = input.value;
+      updateLightPreview(prefix);
+    });
+    input.addEventListener("change", () => schedule(60));
+  }
+
+  // Effect and toggles: apply as soon as they are picked.
+  mode.addEventListener("change", () => {
+    primeMusicPattern(prefix, lastMode, mode.value);
+    lastMode = mode.value;
+    updateLightPreview(prefix);
+    apply();
+  });
+  (isSide ? $("#sideDazzle") : $("#mainDazzle")).addEventListener("change", () => {
+    updateLightPreview(prefix);
+    apply();
+  });
+
+  // Colour pickers fire continuously while dragging, so debounce those.
+  color.addEventListener("input", () => {
+    hex.value = color.value.toUpperCase();
+    updateLightPreview(prefix);
+    schedule(320);
+  });
+  hex.addEventListener("change", () => {
+    if (/^#[0-9a-f]{6}$/i.test(hex.value)) {
+      color.value = hex.value;
+      updateLightPreview(prefix);
+      apply();
+    } else {
+      hex.value = color.value.toUpperCase();
     }
   });
 
   resetBtn.addEventListener("click", async () => {
-    setButtonBusy(resetBtn, true, "Leyendo…");
+    setButtonBusy(resetBtn, true, "Reading…");
     try {
       const status = await loadStatus(true);
-      if (!status.connected) throw new Error(status.error || "No se pudo conectar al teclado.");
-      toast("Valores leídos del teclado.", "ok");
+      if (!status.connected) throw new Error(status.error || "Could not connect to the keyboard.");
+      toast("Values read from the keyboard.", "ok");
     } catch (err) {
       toast(err.message, "err");
     } finally {
       setButtonBusy(resetBtn, false);
     }
   });
+}
+
+/* -------------------------------------------------------- iot_manager state */
+let lastIotError = "";
+
+function iotSummary(status) {
+  const services = status.services || {};
+  const entries = Object.entries(services.services || {});
+  const missing = entries.filter(([, info]) => !info.running).map(([name]) => name);
+  const message = status.error || "";
+  let text;
+  let bad = false;
+  if (!entries.length) {
+    text = services.installed === false ? "driver not installed" : "—";
+    bad = services.installed === false;
+  } else if (message) {
+    text = message;
+    bad = true;
+  } else if (missing.length) {
+    text = `starting… (${missing.join(", ")})`;
+    bad = true;
+  } else if (status.active) {
+    text = `running · ${status.active}`;
+  } else {
+    text = services.manager?.running ? "ready" : "stopped";
+  }
+  return { text, bad, missing, message };
+}
+
+function renderIotManager(data) {
+  const status = data || {};
+  if (state.status) state.status.iotManager = status;
+  const { text, bad, missing, message } = iotSummary(status);
+  const el = $("#kvIot");
+  if (el) {
+    el.textContent = text;
+    el.title = message || (missing.length ? `not running: ${missing.join(", ")}` : text);
+    el.classList.toggle("err", bad);
+  }
+  // Only warn for real errors: a missing worker is started on demand and is
+  // visible in the Overview "iot_manager" row and the Repair button.
+  if (message && message !== lastIotError) {
+    toast(message, "err", "iot_manager");
+  }
+  lastIotError = message;
+}
+
+async function repairIotManager() {
+  const btn = $("#iotRepair");
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api("/api/iot/repair", { method: "POST", body: {} });
+    if (data?.iotManager) renderIotManager(data.iotManager);
+    if (data?.ok) toast("iot_manager services started", "ok", "iot_manager");
+    else toast(data?.iotManager?.error || "Could not start iot_manager", "err", "iot_manager");
+    return data;
+  } catch (err) {
+    toast(err.message, "err", "Could not repair iot_manager");
+    return null;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshIotManager() {
+  try {
+    const status = await api("/api/status");
+    if (status?.iotManager) renderIotManager(status.iotManager);
+    return status;
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------ screen */
@@ -834,9 +1045,9 @@ function updatePlaybackControls() {
   playBtn.disabled = !animated;
   nextBtn.disabled = !animated;
   if (!img) {
-    playBtn.textContent = "Sin imagen";
+    playBtn.textContent = "No image";
   } else if (!animated) {
-    playBtn.textContent = "Estática · 1/1";
+    playBtn.textContent = "Still · 1/1";
   } else {
     const idx = ((state.screen.frameIndex || 0) % img.preview.length) + 1;
     playBtn.textContent = `${state.screen.playing ? "⏸" : "▶"} ${idx}/${img.preview.length}`;
@@ -890,11 +1101,11 @@ function framesDiffer(a, b) {
 function chooseGifStrategy(count) {
   return new Promise((resolve) => {
     const dialog = $("#gifLimitDialog");
-    $("#gifLimitTitle").textContent = `GIF de ${count} cuadros`;
+    $("#gifLimitTitle").textContent = `GIF with ${count} frames`;
     $("#gifLimitText").textContent =
-      `El límite es ${MAX_GIF_FRAMES} cuadros. Comprimir mantiene toda la animación, ` +
-      `quitando cuadros intermedios y ajustando la duración; usar los primeros ${MAX_GIF_FRAMES} ` +
-      `conserva solo el comienzo y descarta el resto.`;
+      `The limit is ${MAX_GIF_FRAMES} frames. Compressing keeps the whole animation, ` +
+      `dropping intermediate frames and adjusting the duration; using the first ${MAX_GIF_FRAMES} ` +
+      `keeps only the beginning and discards the rest.`;
     const onClose = () => {
       dialog.removeEventListener("close", onClose);
       resolve(dialog.returnValue || "cancel");
@@ -917,10 +1128,10 @@ function chooseGifSize(gif) {
     const dialog = $("#gifSizeDialog");
     const megabytes = (gif.totalBytes / 1024 / 1024).toFixed(2);
     const seconds = gif.totalBytes / 12000;
-    $("#gifSizeTitle").textContent = `GIF de ${megabytes} MB`;
+    $("#gifSizeTitle").textContent = `GIF of ${megabytes} MB`;
     $("#gifSizeText").textContent =
-      `El GIF tiene ${gif.count} cuadros y ocupa ${megabytes} MB. Subirlo completo puede tardar ` +
-      `~${formatDuration(seconds)}. Comprimir a 1,5 MB reduce cuadros intermedios y mantiene la animación.`;
+      `The GIF has ${gif.count} frames and is ${megabytes} MB. Uploading it in full may take ` +
+      `~${formatDuration(seconds)}. Compressing to 1.5 MB drops intermediate frames but keeps the animation.`;
     $("#gifSizeFull").disabled = gif.totalBytes > MAX_GIF_BYTES;
     const onClose = () => {
       dialog.removeEventListener("close", onClose);
@@ -1091,13 +1302,13 @@ function loadTestPattern() {
   ctx.fillStyle = "#f2f2ef";
   ctx.textAlign = "center";
   ctx.font = "bold 15px 'Segoe UI', sans-serif";
-  ctx.fillText("OpenKEY", 64, 52);
+  ctx.fillText("Harmony", 64, 52);
   ctx.fillStyle = "#ffcf18";
   ctx.font = "bold 10px Consolas, monospace";
   ctx.fillText("X820 ULTRA · 128×128", 64, 72);
   ctx.fillStyle = "#9cc7a4";
   ctx.font = "10px Consolas, monospace";
-  ctx.fillText(new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" }), 64, 94);
+  ctx.fillText(new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }), 64, 94);
   const px = ctx.getImageData(0, 0, 128, 128).data;
   const img = {
     frames: [cropToRgb565(px, 0, 0, 128, 128)],
@@ -1116,13 +1327,13 @@ function loadTestPattern() {
   updateScreenMeta(img);
   startPreview();
   $("#uploadImage").disabled = false;
-  toast("Patrón de prueba listo para subir.", "ok");
+  toast("Test pattern ready to upload.", "ok");
 }
 
 async function handleFile(file, options = {}) {
   if (!file) return;
   if (!file.type.startsWith("image/")) {
-    toast("Selecciona un archivo de imagen.", "err");
+    toast("Select an image file.", "err");
     return;
   }
   state.screen.rawFile = file;
@@ -1133,7 +1344,7 @@ async function handleFile(file, options = {}) {
   $("#uploadImage").disabled = true;
   $("#imgArea").textContent = "—";
   $("#imgBytes").textContent = "—";
-  $("#imgName").textContent = "Leyendo…";
+  $("#imgName").textContent = "Reading…";
   $("#imgFrames").textContent = "—";
   $("#imgDuration").textContent = "—";
   try {
@@ -1167,13 +1378,13 @@ async function handleFile(file, options = {}) {
         startPreview();
         $("#uploadImage").disabled = false;
         if (!options.silentToast) {
-          if (gif.sizeCompressed) toast(`GIF comprimido a ${gif.count} cuadros para reducir el peso.`, "ok");
-          else if (gif.compressed) toast(`GIF comprimido a ${gif.count} cuadros.`, "ok");
-          else if (gif.truncated) toast(`Se usarán los primeros ${gif.count} cuadros.`, "ok");
+          if (gif.sizeCompressed) toast(`GIF compressed to ${gif.count} frames to reduce size.`, "ok");
+          else if (gif.compressed) toast(`GIF compressed to ${gif.count} frames.`, "ok");
+          else if (gif.truncated) toast(`The first ${gif.count} frames will be used.`, "ok");
         }
         return;
       }
-      toast("Este navegador no puede animar GIF; se usará el primer cuadro.", "err");
+      toast("This browser cannot animate GIFs; the first frame will be used.", "err");
     }
     const bmp = await createImageBitmap(file);
     try {
@@ -1208,7 +1419,7 @@ async function handleFile(file, options = {}) {
     $("#imgName").textContent = "—";
     $("#imgFrames").textContent = "—";
     $("#imgDuration").textContent = "—";
-    toast("No pude leer esa imagen: " + err.message, "err");
+    toast("Could not read that image: " + err.message, "err");
   }
 }
 
@@ -1258,16 +1469,16 @@ async function uploadImage() {
     });
     fill.style.width = "100%";
     toast(img.count > 1
-      ? `Animación enviada (${img.count} cuadros).`
-      : "Imagen enviada a la pantalla.", "ok");
+      ? `Animation sent (${img.count} frames).`
+      : "Image sent to the screen.", "ok");
     if (result?.pinned) {
-      toast("Página fijada: la pantalla no volverá sola a la imagen anterior.", "ok");
+      toast("Page pinned: the screen will not fall back to the previous image on its own.", "ok");
     } else if (result?.pinError) {
-      toast("La imagen se subió, pero no se pudo fijar la página. Usa «Mantener página actual».", "err");
+      toast("The image was uploaded but the page could not be pinned. Use “Keep page”.", "err");
     }
   } catch (err) {
     fill.style.width = "0%";
-    toast(err.message, "err", "No se pudo subir");
+    toast(err.message, "err", "Could not upload");
   } finally {
     clearInterval(uploadTimer);
     uploadTimer = null;
@@ -1346,7 +1557,7 @@ function bindScreen() {
     startPreview();
   });
   $("#syncClock").addEventListener("click", async () => {
-    try { await api("/api/screen/clock", { method: "POST", body: {} }); toast("Reloj sincronizado.", "ok"); }
+    try { await api("/api/screen/clock", { method: "POST", body: {} }); toast("Clock synchronized.", "ok"); }
     catch (err) { toast(err.message, "err"); }
   });
 
@@ -1354,8 +1565,8 @@ function bindScreen() {
 
   let playbackMode = "stay";
   try {
-    playbackMode = localStorage.getItem("openkey.screenPlayback.v1") === "cycle" ? "cycle" : "stay";
-    const savedSeconds = Number(localStorage.getItem("openkey.screenPlaybackSeconds.v1"));
+    playbackMode = localStorage.getItem("harmony.screenPlayback.v1") === "cycle" ? "cycle" : "stay";
+    const savedSeconds = Number(localStorage.getItem("harmony.screenPlaybackSeconds.v1"));
     if (Number.isFinite(savedSeconds) && savedSeconds >= 2 && savedSeconds <= 60) {
       $("#menuSeconds").value = String(savedSeconds);
       $("#menuSecondsOut").textContent = String(savedSeconds);
@@ -1377,7 +1588,7 @@ function bindScreen() {
 
   const applyPlayback = async (autoCycle) => {
     const btn = autoCycle ? $("#applyPlayback") : $("#stayOnPage");
-    setButtonBusy(btn, true, "Aplicando…");
+    setButtonBusy(btn, true, "Applying…");
     try {
       const seconds = Number($("#menuSeconds").value) || 10;
       await api("/api/screen/menu", {
@@ -1387,15 +1598,15 @@ function bindScreen() {
       playbackMode = autoCycle ? "cycle" : "stay";
       refreshPlaybackMode();
       try {
-        localStorage.setItem("openkey.screenPlayback.v1", playbackMode);
-        localStorage.setItem("openkey.screenPlaybackSeconds.v1", String(seconds));
+        localStorage.setItem("harmony.screenPlayback.v1", playbackMode);
+        localStorage.setItem("harmony.screenPlaybackSeconds.v1", String(seconds));
       } catch { /* ignore */ }
       toast(
-        autoCycle ? `Rotación automática cada ${seconds} s.` : "Página fija: la pantalla ya no cambia sola.",
+        autoCycle ? `Auto rotate every ${seconds} s.` : "Page pinned: the screen no longer changes on its own.",
         "ok",
       );
     } catch (err) {
-      toast(err.message, "err", "No se pudo cambiar el modo de reproducción");
+      toast(err.message, "err", "Could not change the playback mode");
     } finally {
       setButtonBusy(btn, false);
     }
@@ -1435,7 +1646,7 @@ async function loadKeys() {
     state.selected = null;
     $("#keyboard").innerHTML = "";
     $("#keyEmpty").classList.remove("hidden");
-    toast(err.message, "err", "No se pudo leer la matriz");
+    toast(err.message, "err", "Could not read the matrix");
   } finally {
     if (request === state.keysRequest) {
       state.keysLoading = false;
@@ -1463,8 +1674,8 @@ function renderKeyboard() {
       wheel.style.top = `${(key.y / H) * 100}%`;
       wheel.style.width = `${(key.w / W) * 100}%`;
       wheel.style.height = `${(key.h / H) * 100}%`;
-      wheel.setAttribute("aria-label", "Rueda: seleccionar giro o pulsación");
-      wheel.title = "Rueda: giro izquierdo, pulsación y giro derecho";
+      wheel.setAttribute("aria-label", "Wheel: select turn or press");
+      wheel.title = "Wheel: turn left, press and turn right";
       wheel.innerHTML = '<span aria-hidden="true">●</span>';
       wheel.addEventListener("click", () => {
         const parts = state.keys.filter((item) => item.type === "knob");
@@ -1584,7 +1795,7 @@ function selectKey(key, scroll = true, restoring = false) {
   $$(".key", $("#keyboard")).forEach((el) => el.classList.toggle("selected", el.classList.contains("knob-wheel") ? key.type === "knob" : el.dataset.index === String(key.index)));
   $("#keyEmpty").classList.add("hidden");
   $("#keyDetails").classList.remove("hidden");
-  const knobLabels = { AudioVolumeDown: "Giro a la izquierda", AudioVolumeMute: "Pulsación", AudioVolumeUp: "Giro a la derecha" };
+  const knobLabels = { AudioVolumeDown: "Turn left", AudioVolumeMute: "Press", AudioVolumeUp: "Turn right" };
   const knob = key.type === "knob";
   $("#knobOptions").classList.toggle("hidden", !knob);
   if (knob) {
@@ -1604,12 +1815,12 @@ function selectKey(key, scroll = true, restoring = false) {
       actions.appendChild(button);
     }
   }
-  $("#selKeyName").textContent = knob ? `Rueda · ${knobLabels[key.code] || pretty(key.label)}` : pretty(key.label || key.code);
+  $("#selKeyName").textContent = knob ? `Wheel · ${knobLabels[key.code] || pretty(key.label)}` : pretty(key.label || key.code);
   $("#selKeySlot").textContent = key.index != null ? `Slot ${key.index}` : "—";
   $("#selCurrent").textContent = pretty(key.current?.label || "—");
   $("#selDefault").textContent = pretty(key.defaultLabel || "—");
   const type = key.current?.type || "none";
-  const typeLabels = { key: "Tecla", combo: "Combinación", macro: "Macro", mouse: "Ratón", fn: "Fn", disabled: "Desactivada", function: "Función", none: "—" };
+  const typeLabels = { key: "Key", combo: "Combo", macro: "Macro", mouse: "Mouse", fn: "Fn", disabled: "Disabled", function: "Function", none: "—" };
   $("#selType").textContent = typeLabels[type] || type;
 
   populateComboAndMacroSelects();
@@ -1667,10 +1878,10 @@ function renderKeyTargets(selected = $("#keyTarget").value) {
   }
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = count ? "Selecciona una función" : "Sin resultados";
+  placeholder.textContent = count ? "Select a function" : "No results";
   target.prepend(placeholder);
   target.value = selected != null && [...target.options].some((o) => o.value === String(selected)) ? String(selected) : "";
-  $("#keySearchHelp").textContent = query ? `${count} ${count === 1 ? "resultado" : "resultados"}` : "Busca por nombre o categoría.";
+  $("#keySearchHelp").textContent = query ? `${count} ${count === 1 ? "resultado" : "resultados"}` : "Search by name or category.";
   updateKeyActions();
 }
 
@@ -1686,7 +1897,7 @@ function updateKeyActions() {
   $("#keySearch").disabled = busy || blocked;
   $("#keyTarget").disabled = busy || blocked || $("#keyTarget").options.length <= 1;
   if ($("#captureKeyBtn")) $("#captureKeyBtn").disabled = busy || blocked;
-  $("#applyKey").title = blocked && key ? "Esta tecla no se puede reasignar." : "";
+  $("#applyKey").title = blocked && key ? "This key cannot be reassigned." : "";
 }
 
 async function applyKey(hid, reset = false, button = $("#applyKey"), customGroup = null) {
@@ -1695,7 +1906,7 @@ async function applyKey(hid, reset = false, button = $("#applyKey"), customGroup
   if (!reset && !customGroup && (hid === "" || hid == null)) return;
   state.keyWriting = true;
   const originalLabel = button.textContent;
-  button.textContent = "Guardando…";
+  button.textContent = "Saving…";
   $("#keyProfile").disabled = $("#keyLayer").disabled = true;
   $("#reloadKeys").disabled = true;
   updateKeyActions();
@@ -1705,11 +1916,11 @@ async function applyKey(hid, reset = false, button = $("#applyKey"), customGroup
     else if (customGroup) body.group = customGroup;
     else body.hid = Number(hid);
     await api("/api/keys", { method: "POST", body });
-    toast(reset ? "Tecla restablecida." : "Tecla actualizada.", "ok");
+    toast(reset ? "Key reset." : "Key updated.", "ok");
     state.keyWriting = false;
     await loadKeys();
   } catch (err) {
-    toast(err.message, "err", "No se pudo cambiar");
+    toast(err.message, "err", "Could not change");
   } finally {
     state.keyWriting = false;
     button.textContent = originalLabel;
@@ -1721,19 +1932,19 @@ async function applyKey(hid, reset = false, button = $("#applyKey"), customGroup
 
 async function exportKeysBackup() {
   const btn = $("#exportKeysBtn");
-  setButtonBusy(btn, true, "Exportando…");
+  setButtonBusy(btn, true, "Exporting…");
   try {
     const data = await api("/api/keys/backup");
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "openkey-teclas-respaldo.json";
+    a.download = "harmony-keys-backup.json";
     a.click();
     URL.revokeObjectURL(url);
-    toast("Respaldo JSON exportado (perfiles 0 y 1, capas base y Fn).", "ok");
+    toast("JSON backup exported (profiles 0 and 1, base and Fn layers).", "ok");
   } catch (err) {
-    toast(err.message, "err", "No se pudo exportar");
+    toast(err.message, "err", "Could not export");
   } finally {
     setButtonBusy(btn, false);
   }
@@ -1746,20 +1957,20 @@ async function importKeysBackup(file) {
     const text = await file.text();
     const parsed = JSON.parse(text);
     if (!parsed?.profiles || typeof parsed.profiles !== "object") {
-      throw new Error("El archivo JSON no contiene perfiles de teclas válidos.");
+      throw new Error("The JSON file does not contain valid key profiles.");
     }
     const ok = await confirmDialog(
-      "Restaurar respaldo de teclas",
-      "Se escribirán los perfiles y capas del archivo directamente en el teclado y se comprobará la lectura posterior. La tecla Fn se protege automáticamente.",
-      "Restaurar ahora",
+      "Restore key backup",
+      "The profiles and layers in the file will be written straight to the keyboard and read back for verification. The Fn key is protected automatically.",
+      "Restore now",
     );
     if (!ok) return;
-    setButtonBusy(btn, true, "Restaurando…");
+    setButtonBusy(btn, true, "Restoring…");
     const res = await api("/api/keys/restore", { method: "POST", body: { profiles: parsed.profiles } });
-    toast(`Se restauraron y verificaron ${res.restoredLayers} capas de teclas.`, "ok");
+    toast(`Restored and verified ${res.restoredLayers} key layers.`, "ok");
     await loadKeys();
   } catch (err) {
-    toast(err.message, "err", "No se pudo restaurar el respaldo");
+    toast(err.message, "err", "Could not restore the backup");
   } finally {
     setButtonBusy(btn, false);
   }
@@ -1781,8 +1992,8 @@ function bindKeys() {
     state.capturingKey = !state.capturingKey;
     btn.classList.toggle("capturing", state.capturingKey);
     btn.textContent = state.capturingKey
-      ? "Pulsa cualquier tecla ahora… (Esc cancela)"
-      : "Pulsar una tecla física para capturar…";
+      ? "Press any key now… (Esc cancels)"
+      : "Press a physical key to capture…";
   });
 
   window.addEventListener("keydown", (event) => {
@@ -1793,16 +2004,16 @@ function bindKeys() {
     state.capturingKey = false;
     if (btn) {
       btn.classList.remove("capturing");
-      btn.textContent = "Pulsar una tecla física para capturar…";
+      btn.textContent = "Press a physical key to capture…";
     }
     const hid = CODE_TO_HID[event.code];
     if (!hid) {
-      toast("No se reconoció esa tecla física.", "err");
+      toast("That physical key was not recognized.", "err");
       return;
     }
     $("#keySearch").value = "";
     renderKeyTargets(hid);
-    toast(`Tecla capturada: ${hidLabelFromKeycodes(hid)}. Pulsa «Aplicar cambio» para guardarla.`, "ok");
+    toast(`Key captured: ${hidLabelFromKeycodes(hid)}. Press “Apply change” to save it.`, "ok");
   }, true);
 
   $("#applyKey").addEventListener("click", () => {
@@ -1832,439 +2043,8 @@ function bindKeys() {
   });
 }
 
-/* ------------------------------------------------------------------- music */
-const MUSIC_CELLS = 21 * 6;
-
-function buildMusicGrid() {
-  const grid = $("#musicGrid");
-  if (!grid || grid.children.length) return;
-  for (let i = 0; i < MUSIC_CELLS; i++) {
-    const cell = document.createElement("span");
-    cell.className = "music-cell";
-    grid.appendChild(cell);
-  }
-}
-
-function musicParams() {
-  return {
-    source: $("#musicSource").value,
-    gain: Number($("#musicGain").value),
-    mode: $("#musicMode").value,
-    color: $("#musicColor").value,
-    fps: Number($("#musicFps").value),
-  };
-}
-
-function renderMusicFrame(encoded) {
-  const cells = $$(".music-cell", $("#musicGrid"));
-  if (!cells.length) return;
-  if (!encoded) {
-    cells.forEach((cell) => { cell.style.backgroundColor = ""; });
-    return;
-  }
-  let raw;
-  try {
-    raw = atob(encoded);
-  } catch {
-    return;
-  }
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  for (let i = 0; i < cells.length; i++) {
-    cells[i].style.backgroundColor = `rgb(${bytes[i * 3] || 0}, ${bytes[i * 3 + 1] || 0}, ${bytes[i * 3 + 2] || 0})`;
-  }
-}
-
-function renderMusicStatus(data) {
-  const running = !!data?.running;
-  state.music.running = running;
-  const pill = $("#musicStatusPill");
-  pill.textContent = running ? "Activo" : "Detenido";
-  pill.className = `pill ${running ? "on" : "off"}`;
-  $("#musicStart").disabled = running;
-  $("#musicStop").disabled = !running;
-  $("#musicSource").disabled = running;
-  $("#musicState").textContent = data?.error ? "Error" : (running ? "Sincronizando" : "Detenido");
-  $("#musicFormat").textContent = data?.format || "—";
-  $("#musicCpu").textContent = running && data?.estimatedCpu != null
-    ? `${data.estimatedCpu}% de un núcleo`
-    : "—";
-  $("#musicRam").textContent = data?.memoryMB ? `${data.memoryMB} MB` : "—";
-  $("#musicFrames").textContent = data?.frames != null ? String(data.frames) : "—";
-  $("#musicDetail").textContent = running
-    ? `Audio ${data.readMs ?? "—"} ms · FFT ${data.frameMs ?? "—"} ms · HID ${data.sendMs ?? "—"} ms`
-    : "Audio — · FFT — · HID —";
-  const error = $("#musicError");
-  if (data?.error) {
-    error.textContent = data.error;
-    error.classList.remove("hidden");
-  } else {
-    error.textContent = "";
-    error.classList.add("hidden");
-  }
-  renderMusicFrame(running ? data.frame : "");
-  const nav = $('.nav-item[data-page="music"]');
-  if (nav) nav.classList.toggle("nav-item--live", running);
-}
-
-async function pollMusic() {
-  if (state.music.polling) return;
-  state.music.polling = true;
-  try {
-    renderMusicStatus(await api("/api/music/status"));
-  } catch (err) {
-    console.error("music status", err);
-  } finally {
-    state.music.polling = false;
-    if (state.music.running) scheduleMusicPoll();
-  }
-}
-
-function scheduleMusicPoll() {
-  if (state.music.timer) clearTimeout(state.music.timer);
-  state.music.timer = null;
-  if (!state.music.running) return;
-  const active = $("#page-music").classList.contains("active");
-  state.music.timer = setTimeout(pollMusic, active ? 200 : 1000);
-}
-
-async function startMusic() {
-  const button = $("#musicStart");
-  setButtonBusy(button, true, "Iniciando…");
-  try {
-    const data = await api("/api/music/start", { method: "POST", body: musicParams() });
-    renderMusicStatus(data);
-    try {
-      renderRippleStatus(await api("/api/ripple/status"));
-    } catch { /* the ripple service is optional */ }
-    if (data.error) toast(data.error, "err", "No se pudo iniciar");
-    else toast("Sincronización de audio iniciada. Consume solo mientras esté activa.", "ok");
-    scheduleMusicPoll();
-  } catch (err) {
-    toast(err.message, "err", "No se pudo iniciar");
-  } finally {
-    setButtonBusy(button, false);
-    $("#musicStart").disabled = state.music.running;
-    $("#musicStop").disabled = !state.music.running;
-  }
-}
-
-async function stopMusic() {
-  const button = $("#musicStop");
-  setButtonBusy(button, true, "Deteniendo…");
-  try {
-    const data = await api("/api/music/stop", { method: "POST", body: {} });
-    renderMusicStatus(data);
-    if (!data.running) toast("Sincronización detenida. Iluminación restaurada.", "ok");
-  } catch (err) {
-    toast(err.message, "err", "No se pudo detener");
-  } finally {
-    setButtonBusy(button, false);
-    $("#musicStart").disabled = state.music.running;
-    $("#musicStop").disabled = !state.music.running;
-  }
-}
-
-function configureMusic() {
-  $("#musicGainOut").textContent = $("#musicGain").value;
-  $("#musicFpsOut").textContent = $("#musicFps").value;
-  if (!state.music.running) return;
-  clearTimeout(state.music.configTimer);
-  state.music.configTimer = setTimeout(async () => {
-    try {
-      renderMusicStatus(await api("/api/music/config", { method: "POST", body: musicParams() }));
-    } catch (err) {
-      toast(err.message, "err", "No se pudo ajustar");
-    }
-  }, 150);
-}
-
-function bindMusic() {
-  buildMusicGrid();
-  $("#musicStart").addEventListener("click", startMusic);
-  $("#musicStop").addEventListener("click", stopMusic);
-  ["musicSource", "musicMode", "musicColor", "musicFps"].forEach((id) =>
-    $("#" + id).addEventListener("change", configureMusic));
-  $("#musicGain").addEventListener("input", configureMusic);
-  window.addEventListener("pagehide", () => {
-    if (state.music.running) {
-      try { navigator.sendBeacon("/api/music/stop", "{}"); } catch { /* ignore */ }
-    }
-    if (state.ripple.running) {
-      try { navigator.sendBeacon("/api/ripple/stop", "{}"); } catch { /* ignore */ }
-    }
-  });
-}
-
-/* ------------------------------------------------------------------ ripple */
-const WATER_DROP_PRESET = {
-  colorMode: "fixed",
-  color: "#00E5FF",
-  expansion: 1.0,
-  lifetime: 1.1,
-  thickness: 0.6,
-  maxRadius: 6.0,
-  fps: 30,
-  includeModifiers: false,
-};
-const RIPPLE_STORAGE_KEY = "openkey.ripple.v1";
-
-function buildRippleGrid() {
-  const grid = $("#rippleGrid");
-  if (!grid || grid.children.length) return;
-  for (let i = 0; i < MUSIC_CELLS; i++) {
-    const cell = document.createElement("span");
-    cell.className = "music-cell";
-    const col = i % 21;
-    const row = Math.floor(i / 21);
-    cell.addEventListener("click", async () => {
-      if (!state.ripple.running) {
-        toast("Inicia la onda reactiva para verla en el teclado.", "ok");
-        return;
-      }
-      try {
-        renderRippleStatus(await api("/api/ripple/trigger", { method: "POST", body: { x: col + 0.5, y: row + 0.5 } }));
-      } catch { /* ignore */ }
-    });
-    grid.appendChild(cell);
-  }
-}
-
-function readRippleForm() {
-  return {
-    colorMode: $("#rippleColorMode").value,
-    color: $("#rippleColorHex").value,
-    expansion: Number($("#rippleExpansion").value),
-    lifetime: Number($("#rippleLifetime").value),
-    thickness: Number($("#rippleThickness").value),
-    maxRadius: Number($("#rippleRadius").value),
-    fps: Number($("#rippleFps").value),
-    includeModifiers: $("#rippleModifiers").checked,
-  };
-}
-
-function setRippleForm(cfg) {
-  const c = { ...WATER_DROP_PRESET, ...(cfg || {}) };
-  $("#rippleColorMode").value = c.colorMode;
-  $("#rippleColor").value = String(c.color || "#00E5FF").toLowerCase();
-  $("#rippleColorHex").value = String(c.color || "#00E5FF").toUpperCase();
-  $("#rippleExpansion").value = String(c.expansion);
-  $("#rippleExpansionOut").textContent = `${Number(c.expansion).toFixed(2).replace(/\.00$/, ".0")}×`;
-  $("#rippleLifetime").value = String(c.lifetime);
-  $("#rippleLifetimeOut").textContent = `${Number(c.lifetime).toFixed(2).replace(/0$/, "")} s`;
-  $("#rippleThickness").value = String(c.thickness);
-  $("#rippleThicknessOut").textContent = Number(c.thickness).toFixed(2);
-  $("#rippleRadius").value = String(c.maxRadius);
-  $("#rippleRadiusOut").textContent = String(c.maxRadius);
-  $("#rippleFps").value = String(c.fps);
-  $("#rippleModifiers").checked = !!c.includeModifiers;
-}
-
-function saveRippleLocal() {
-  try {
-    localStorage.setItem(RIPPLE_STORAGE_KEY, JSON.stringify(readRippleForm()));
-  } catch { /* ignore */ }
-}
-
-function renderRippleFrame(encoded) {
-  const cells = $$(".music-cell", $("#rippleGrid"));
-  if (!cells.length) return;
-  if (!encoded) {
-    cells.forEach((cell) => { cell.style.backgroundColor = ""; });
-    return;
-  }
-  let raw;
-  try { raw = atob(encoded); } catch { return; }
-  for (let i = 0; i < cells.length; i++) {
-    const r = raw.charCodeAt(i * 3) || 0;
-    const g = raw.charCodeAt(i * 3 + 1) || 0;
-    const b = raw.charCodeAt(i * 3 + 2) || 0;
-    cells[i].style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
-  }
-}
-
-function renderRippleStatus(data) {
-  const running = !!data?.running;
-  state.ripple.running = running;
-  const pill = $("#rippleStatusPill");
-  if (pill) {
-    pill.textContent = running ? `Activo · ${data.fps || 30} fps` : "Detenido";
-    pill.className = `pill ${running ? "on" : "off"}`;
-  }
-  $("#rippleStart").disabled = running;
-  $("#rippleStop").disabled = !running;
-  $("#rippleState").textContent = data?.error ? "Error" : (running ? "Transmitiendo por USB (0x0F)" : "Detenido");
-  $("#rippleKeys").textContent = `${data?.keys ?? 0} teclas · ${data?.activeRipples ?? 0} activas`;
-  $("#rippleSendMs").textContent = running && data?.sendMs != null ? `${data.sendMs} ms / cuadro` : "—";
-  $("#rippleCpu").textContent = running && data?.estimatedCpu != null ? `${data.estimatedCpu}% de un núcleo` : "—";
-  const badge = $("#rippleTabBadge");
-  if (badge) badge.textContent = running ? "● Activa en vivo" : "Personalizada · 0x0F";
-  const nav = $('.nav-item[data-page="lighting"]');
-  if (nav) nav.classList.toggle("nav-item--live", running);
-
-  const error = $("#rippleError");
-  if (data?.error) {
-    error.textContent = data.error;
-    error.classList.remove("hidden");
-  } else {
-    error.textContent = "";
-    error.classList.add("hidden");
-  }
-  renderRippleFrame(running ? data.frame : "");
-}
-
-async function pollRipple() {
-  if (state.ripple.polling) return;
-  state.ripple.polling = true;
-  try {
-    renderRippleStatus(await api("/api/ripple/status"));
-  } catch (err) {
-    console.error("ripple status", err);
-  } finally {
-    state.ripple.polling = false;
-    if (state.ripple.running) scheduleRipplePoll();
-  }
-}
-
-function scheduleRipplePoll() {
-  if (state.ripple.timer) clearTimeout(state.ripple.timer);
-  state.ripple.timer = null;
-  if (!state.ripple.running) return;
-  const visible = $("#page-lighting").classList.contains("active") && $("#lightingPaneRipple")?.classList.contains("active");
-  state.ripple.timer = setTimeout(pollRipple, visible ? 180 : 1000);
-}
-
-async function startRipple() {
-  const btn = $("#rippleStart");
-  setButtonBusy(btn, true, "Iniciando…");
-  try {
-    saveRippleLocal();
-    const data = await api("/api/ripple/start", { method: "POST", body: readRippleForm() });
-    renderRippleStatus(data);
-    if (state.music.running) renderMusicStatus(await api("/api/music/status"));
-    if (data.error) toast(data.error, "err", "No se pudo iniciar");
-    else toast("Onda reactiva «Water drop» activa. Pulsa cualquier tecla.", "ok");
-    scheduleRipplePoll();
-  } catch (err) {
-    toast(err.message, "err", "No se pudo iniciar la onda");
-  } finally {
-    setButtonBusy(btn, false);
-    $("#rippleStart").disabled = state.ripple.running;
-    $("#rippleStop").disabled = !state.ripple.running;
-  }
-}
-
-async function stopRipple() {
-  const btn = $("#rippleStop");
-  setButtonBusy(btn, true, "Deteniendo…");
-  try {
-    const data = await api("/api/ripple/stop", { method: "POST", body: {} });
-    renderRippleStatus(data);
-    toast("Onda reactiva detenida. Iluminación restaurada.", "ok");
-  } catch (err) {
-    toast(err.message, "err", "No se pudo detener");
-  } finally {
-    setButtonBusy(btn, false);
-    $("#rippleStart").disabled = state.ripple.running;
-    $("#rippleStop").disabled = !state.ripple.running;
-  }
-}
-
-function configureRipple() {
-  const cfg = readRippleForm();
-  $("#rippleExpansionOut").textContent = `${cfg.expansion.toFixed(2).replace(/\.00$/, ".0")}×`;
-  $("#rippleLifetimeOut").textContent = `${cfg.lifetime.toFixed(2).replace(/0$/, "")} s`;
-  $("#rippleThicknessOut").textContent = cfg.thickness.toFixed(2);
-  $("#rippleRadiusOut").textContent = String(cfg.maxRadius);
-  saveRippleLocal();
-  if (!state.ripple.running) return;
-  clearTimeout(state.ripple.configTimer);
-  state.ripple.configTimer = setTimeout(async () => {
-    try {
-      renderRippleStatus(await api("/api/ripple/config", { method: "POST", body: cfg }));
-    } catch (err) {
-      toast(err.message, "err");
-    }
-  }, 120);
-}
-
-function bindRipple() {
-  buildRippleGrid();
-  try {
-    const saved = JSON.parse(localStorage.getItem(RIPPLE_STORAGE_KEY) || "null");
-    setRippleForm(saved || WATER_DROP_PRESET);
-  } catch {
-    setRippleForm(WATER_DROP_PRESET);
-  }
-
-  $("#rippleColor").addEventListener("input", () => {
-    $("#rippleColorHex").value = $("#rippleColor").value.toUpperCase();
-    configureRipple();
-  });
-  $("#rippleColorHex").addEventListener("change", () => {
-    if (/^#[0-9a-f]{6}$/i.test($("#rippleColorHex").value)) {
-      $("#rippleColor").value = $("#rippleColorHex").value.toLowerCase();
-      configureRipple();
-    } else {
-      $("#rippleColorHex").value = $("#rippleColor").value.toUpperCase();
-    }
-  });
-  ["rippleColorMode", "rippleFps", "rippleModifiers"].forEach((id) =>
-    $("#" + id).addEventListener("change", configureRipple));
-  ["rippleExpansion", "rippleLifetime", "rippleThickness", "rippleRadius"].forEach((id) =>
-    $("#" + id).addEventListener("input", configureRipple));
-
-  $("#rippleStart").addEventListener("click", startRipple);
-  $("#rippleStop").addEventListener("click", stopRipple);
-
-  $("#rippleTestCenter").addEventListener("click", async () => {
-    if (!state.ripple.running) {
-      await startRipple();
-      if (!state.ripple.running) return;
-    }
-    try {
-      renderRippleStatus(await api("/api/ripple/trigger", { method: "POST", body: {} }));
-    } catch (err) {
-      toast(err.message, "err");
-    }
-  });
-
-  $("#ripplePresetWaterDrop").addEventListener("click", () => {
-    setRippleForm(WATER_DROP_PRESET);
-    configureRipple();
-    toast("Preset «Water drop» cargado (expansión 1.0×, 1.1 s, grosor 0.60, radio 6, 30 fps).", "ok");
-  });
-
-  $("#rippleApplyFirmware").addEventListener("click", async () => {
-    const btn = $("#rippleApplyFirmware");
-    setButtonBusy(btn, true, "Aplicando…");
-    try {
-      if (state.ripple.running) await api("/api/ripple/stop", { method: "POST", body: {} });
-      const cfg = readRippleForm();
-      const data = await api("/api/light", {
-        method: "POST",
-        body: {
-          mode: "LightRipple",
-          brightness: Number($("#mainBright")?.value || 4),
-          speed: 2,
-          rgb: hexToInt(cfg.color),
-          dazzle: cfg.colorMode === "rainbow",
-          option: 0,
-        },
-      });
-      if (data.light) setLightForm("main", data.light);
-      renderRippleStatus(await api("/api/ripple/status"));
-      toast("Modo Onda del firmware (modo 5) guardado en el teclado. Funciona con la app cerrada.", "ok");
-    } catch (err) {
-      toast(err.message, "err", "No se pudo aplicar");
-    } finally {
-      setButtonBusy(btn, false);
-    }
-  });
-}
-
 /* ------------------------------------------------------------------ macros */
-const MACRO_NAMES_KEY = "openkey.macroNames.v1";
+const MACRO_NAMES_KEY = "harmony.macroNames.v1";
 
 function loadMacroNames() {
   try {
@@ -2296,7 +2076,7 @@ function renderMacroSlotList() {
   if (!list) return;
   const names = state.macros.names || {};
   const namedCount = Object.keys(names).filter((k) => names[k]?.trim()).length;
-  $("#macroNamedCount").textContent = `${namedCount} con nombre`;
+  $("#macroNamedCount").textContent = `${namedCount} named`;
   list.innerHTML = "";
   for (let slot = 0; slot < 50; slot++) {
     const btn = document.createElement("button");
@@ -2305,7 +2085,7 @@ function renderMacroSlotList() {
     const custom = names[slot]?.trim();
     btn.innerHTML = `
       <span class="macro-slot-num">#${String(slot + 1).padStart(2, "0")}</span>
-      <span class="ellipsis" style="flex:1" data-no-i18n>${escapeHtml(custom || `Macro ${slot + 1}`)}</span>
+      <span class="ellipsis" style="flex:1">${escapeHtml(custom || `Macro ${slot + 1}`)}</span>
     `;
     btn.addEventListener("click", () => selectMacroSlot(slot));
     list.appendChild(btn);
@@ -2324,8 +2104,8 @@ function renderMacroEditor() {
   const bytes = calcMacroBytes(macro);
   const over = bytes > 256;
   $("#macroSubtitle").textContent = state.macros.recording
-    ? `Grabando secuencia… (${state.macros.recordEvents.length} eventos)`
-    : `${macro.events.length} ${macro.events.length === 1 ? "evento" : "eventos"} · ${bytes} / 256 bytes`;
+    ? `Recording sequence… (${state.macros.recordEvents.length} events)`
+    : `${macro.events.length} ${macro.events.length === 1 ? "event" : "events"} · ${bytes} / 256 bytes`;
   const badge = $("#macroBytesBadge");
   badge.textContent = `${bytes} / 256 B`;
   badge.className = `pill ${over ? "off" : "on"}`;
@@ -2334,7 +2114,7 @@ function renderMacroEditor() {
   const box = $("#macroEventsList");
   box.innerHTML = "";
   if (!macro.events.length) {
-    box.innerHTML = '<div class="key-empty" style="min-height:160px"><strong>Sin eventos en este slot</strong><p>Pulsa «Grabar secuencia» y escribe en tu teclado, o añade pasos manualmente.</p></div>';
+    box.innerHTML = '<div class="key-empty" style="min-height:160px"><strong>No events in this slot</strong><p>Press “Record sequence” and type on your keyboard, or add steps manually.</p></div>';
     return;
   }
 
@@ -2355,9 +2135,9 @@ function renderMacroEditor() {
 
     const kindSel = document.createElement("select");
     kindSel.innerHTML = `
-      <option value="key">Tecla</option>
-      <option value="mouseButton">Clic ratón</option>
-      <option value="mouseMove">Mover ratón</option>
+      <option value="key">Key</option>
+      <option value="mouseButton">Mouse click</option>
+      <option value="mouseMove">Mouse move</option>
     `;
     kindSel.value = ev.kind || "key";
     kindSel.addEventListener("change", () => {
@@ -2372,19 +2152,19 @@ function renderMacroEditor() {
     const actionWrap = document.createElement("div");
 
     if (ev.kind === "mouseMove") {
-      targetWrap.innerHTML = `<input type="number" min="-127" max="127" value="${Number(ev.dx) || 0}" title="Desplazamiento X">`;
-      actionWrap.innerHTML = `<input type="number" min="-127" max="127" value="${Number(ev.dy) || 0}" title="Desplazamiento Y">`;
+      targetWrap.innerHTML = `<input type="number" min="-127" max="127" value="${Number(ev.dx) || 0}" title="X offset">`;
+      actionWrap.innerHTML = `<input type="number" min="-127" max="127" value="${Number(ev.dy) || 0}" title="Y offset">`;
       targetWrap.querySelector("input").addEventListener("change", (e) => { ev.dx = Number(e.target.value) || 0; });
       actionWrap.querySelector("input").addEventListener("change", (e) => { ev.dy = Number(e.target.value) || 0; });
     } else {
       if (ev.kind === "mouseButton") {
         const bSel = document.createElement("select");
         bSel.innerHTML = [
-          [0, "Botón izquierdo"],
-          [1, "Botón derecho"],
-          [2, "Botón central"],
-          [3, "Atrás"],
-          [4, "Adelante"],
+          [0, "Left button"],
+          [1, "Right button"],
+          [2, "Middle button"],
+          [3, "Back"],
+          [4, "Forward"],
         ].map(([v, l]) => `<option value="${v}">${l}</option>`).join("");
         bSel.value = String(ev.button ?? 0);
         bSel.addEventListener("change", () => { ev.button = Number(bSel.value) || 0; });
@@ -2398,7 +2178,7 @@ function renderMacroEditor() {
       }
 
       const dirSel = document.createElement("select");
-      dirSel.innerHTML = `<option value="down">Pulsar ↓</option><option value="up">Soltar ↑</option>`;
+      dirSel.innerHTML = `<option value="down">Press ↓</option><option value="up">Release ↑</option>`;
       dirSel.value = ev.pressed ? "down" : "up";
       dirSel.addEventListener("change", () => { ev.pressed = dirSel.value === "down"; });
       actionWrap.appendChild(dirSel);
@@ -2409,7 +2189,7 @@ function renderMacroEditor() {
     delayInput.min = "0";
     delayInput.max = "65535";
     delayInput.value = String(ev.delayMs ?? 25);
-    delayInput.title = "Demora en milisegundos";
+    delayInput.title = "Delay in milliseconds";
     delayInput.addEventListener("change", () => {
       ev.delayMs = Math.max(0, Math.min(65535, Number(delayInput.value) || 0));
       renderMacroEditor();
@@ -2418,9 +2198,9 @@ function renderMacroEditor() {
     const actions = document.createElement("div");
     actions.className = "macro-event-actions";
     actions.innerHTML = `
-      <button type="button" class="ghost small" data-act="up" title="Subir">↑</button>
-      <button type="button" class="ghost small" data-act="down" title="Bajar">↓</button>
-      <button type="button" class="ghost small danger-text" data-act="del" title="Eliminar">×</button>
+      <button type="button" class="ghost small" data-act="up" title="Move up">↑</button>
+      <button type="button" class="ghost small" data-act="down" title="Move down">↓</button>
+      <button type="button" class="ghost small danger-text" data-act="del" title="Delete">×</button>
     `;
     actions.querySelector('[data-act="up"]').disabled = idx === 0;
     actions.querySelector('[data-act="down"]').disabled = idx === macro.events.length - 1;
@@ -2453,14 +2233,14 @@ async function selectMacroSlot(slot, readFromHw = true) {
 
 async function readMacroFromKeyboard(silent = false) {
   const btn = $("#macroReadBtn");
-  setButtonBusy(btn, true, "Leyendo…");
+  setButtonBusy(btn, true, "Reading…");
   try {
     const data = await api(`/api/macros?slot=${state.macros.slot}`);
     state.macros.macro = data.macro || { repeat: 1, events: [] };
     renderMacroEditor();
-    if (!silent) toast(`Slot ${state.macros.slot + 1} leído del teclado.`, "ok");
+    if (!silent) toast(`Slot ${state.macros.slot + 1} read from the keyboard.`, "ok");
   } catch (err) {
-    if (!silent) toast(err.message, "err", "No se pudo leer la macro");
+    if (!silent) toast(err.message, "err", "Could not read the macro");
   } finally {
     setButtonBusy(btn, false);
   }
@@ -2468,7 +2248,7 @@ async function readMacroFromKeyboard(silent = false) {
 
 async function saveMacroToKeyboard() {
   const btn = $("#macroSaveBtn");
-  setButtonBusy(btn, true, "Guardando…");
+  setButtonBusy(btn, true, "Saving…");
   try {
     const slot = state.macros.slot;
     const name = $("#macroName").value.trim();
@@ -2483,9 +2263,9 @@ async function saveMacroToKeyboard() {
     state.macros.macro = data.macro || state.macros.macro;
     renderMacroSlotList();
     renderMacroEditor();
-    toast(`Macro guardada en el slot ${slot + 1}.`, "ok");
+    toast(`Macro saved to slot ${slot + 1}.`, "ok");
   } catch (err) {
-    toast(err.message, "err", "No se pudo guardar la macro");
+    toast(err.message, "err", "Could not save the macro");
   } finally {
     setButtonBusy(btn, false);
   }
@@ -2542,17 +2322,17 @@ function bindMacros() {
       state.macros.recording = true;
       state.macros.recordLast = performance.now();
       state.macros.recordEvents = [];
-      btn.textContent = "■ Detener grabación";
+      btn.textContent = "■ Stop recording";
       btn.className = "danger small";
       renderMacroEditor();
-      toast("Grabando: pulsa la secuencia de teclas y luego «Detener grabación».", "ok");
+      toast("Recording: press the key sequence, then “Stop recording”.", "ok");
     } else {
       state.macros.recording = false;
-      btn.textContent = "● Grabar secuencia";
+      btn.textContent = "● Record sequence";
       btn.className = "primary small";
       if (state.macros.recordEvents.length) {
         state.macros.macro.events = state.macros.recordEvents.slice();
-        toast(`Se capturaron ${state.macros.recordEvents.length} eventos.`, "ok");
+        toast(`Captured ${state.macros.recordEvents.length} events.`, "ok");
       }
       renderMacroEditor();
     }
@@ -2612,21 +2392,21 @@ function bindSettings() {
 
   $("#applyPerf").addEventListener("click", async () => {
     const btn = $("#applyPerf");
-    setButtonBusy(btn, true, "Aplicando…");
+    setButtonBusy(btn, true, "Applying…");
     try {
       const rate = state.rate || Number($(".segmented button.active")?.dataset.rate || 1000);
       const data = await api("/api/settings", { method: "POST", body: { reportRate: rate, debounce: Number($("#debounce").value) } });
       state.status = data.status;
       renderStatus(true);
-      toast("Rendimiento actualizado.", "ok");
+      toast("Performance updated.", "ok");
     } catch (err) {
-      toast(err.message, "err", "No se pudo aplicar");
+      toast(err.message, "err", "Could not apply");
     } finally { setButtonBusy(btn, false); }
   });
 
   $("#applyProfile").addEventListener("click", async () => {
     const btn = $("#applyProfile");
-    setButtonBusy(btn, true, "Aplicando…");
+    setButtonBusy(btn, true, "Applying…");
     try {
       const data = await api("/api/settings", {
         method: "POST",
@@ -2634,15 +2414,15 @@ function bindSettings() {
       });
       state.status = data.status;
       renderStatus(true);
-      toast("Perfil y sistema actualizados.", "ok");
+      toast("Profile and system updated.", "ok");
     } catch (err) {
-      toast(err.message, "err", "No se pudo aplicar");
+      toast(err.message, "err", "Could not apply");
     } finally { setButtonBusy(btn, false); }
   });
 
   $("#applySleep").addEventListener("click", async () => {
     const btn = $("#applySleep");
-    setButtonBusy(btn, true, "Aplicando…");
+    setButtonBusy(btn, true, "Applying…");
     try {
       const body = { sleep: {
         bt: Number($("#sleepBt").value) * 60,
@@ -2653,33 +2433,34 @@ function bindSettings() {
       const data = await api("/api/settings", { method: "POST", body });
       state.status = data.status;
       renderStatus(true);
-      toast("Suspensión actualizada.", "ok");
+      toast("Sleep settings updated.", "ok");
     } catch (err) {
-      toast(err.message, "err", "No se pudo aplicar");
+      toast(err.message, "err", "Could not apply");
     } finally { setButtonBusy(btn, false); }
   });
 
   $("#factoryReset").addEventListener("click", async () => {
     const ok = await confirmDialog(
-      "Restablecer de fábrica",
-      "Se borrarán perfiles, macros, iluminación e imagen de pantalla. El teclado se reiniciará y puede desaparecer unos segundos.",
-      "Sí, restablecer",
+      "Factory reset",
+      "Profiles, macros, lighting and the screen image will be erased. The keyboard will restart and may disappear for a few seconds.",
+      "Yes, reset",
     );
     if (!ok) return;
     const btn = $("#factoryReset");
     btn.disabled = true;
     try {
       await api("/api/reset", { method: "POST", body: {} });
-      toast("Teclado restablecido. Reconectando…", "ok");
+      toast("Keyboard reset. Reconnecting…", "ok");
       setTimeout(() => loadStatus(true), 2500);
     } catch (err) {
-      toast(err.message, "err", "No se pudo restablecer");
+      toast(err.message, "err", "Could not reset");
     } finally { btn.disabled = false; }
   });
 }
 
 /* -------------------------------------------------------------------- boot */
 async function boot() {
+  initTextRoll();
   try {
     const [meta, layout, keycodes] = await Promise.all([
       api("/api/meta"),
@@ -2693,30 +2474,29 @@ async function boot() {
     buildHeroKeyboard();
     fillModeSelect($("#mainMode"), meta.lightModes);
     fillModeSelect($("#sideMode"), meta.sideLightModes);
+    buildSidePreview();
     loadPreviewScale();
   } catch (err) {
-    toast("No se pudieron cargar los datos de la interfaz: " + err.message, "err");
+    toast("Could not load interface data: " + err.message, "err");
   }
 
   bindLightingTabs();
-  bindLightForm("main", $("#mainApply"), $("#mainReset"));
-  bindLightForm("side", $("#sideApply"), $("#sideReset"));
+  bindLightForm("main", $("#mainReset"));
+  bindLightForm("side", $("#sideReset"));
   bindLightPreset();
-  bindRipple();
   bindColorEditor();
+  refreshIotManager();
   bindScreen();
   bindKeys();
   bindMacros();
-  bindMusic();
   bindSettings();
-  bindAppearance();
 
   const hashParts = location.hash.replace("#", "").split("/");
   const hashPage = hashParts[0];
   const hashTab = hashParts[1];
   if (PAGE_META[hashPage]) {
     setPage(hashPage);
-    if (hashPage === "lighting" && ["effects", "ripple", "perkey"].includes(hashTab)) {
+    if (hashPage === "lighting" && ["effects", "perkey"].includes(hashTab)) {
       window.setLightingTab?.(hashTab);
     }
   }
@@ -2726,31 +2506,32 @@ async function boot() {
     setButtonBusy(btn, true, "…");
     try {
       const status = await loadStatus(true);
-      if (!status.connected) throw new Error(status.error || "No se pudo conectar al teclado.");
+      if (!status.connected) throw new Error(status.error || "Could not connect to the keyboard.");
       if (state.keys) await loadKeys();
-      toast("Estado actualizado.", "ok");
+      toast("Status updated.", "ok");
     } catch (err) { toast(err.message, "err"); }
     finally { setButtonBusy(btn, false); }
   });
   async function reconnect() {
     const buttons = [$("#reconnectBtn"), $("#bannerReconnect")];
-    buttons.forEach((button) => setButtonBusy(button, true, "Conectando…"));
+    buttons.forEach((button) => setButtonBusy(button, true, "Connecting…"));
     try {
       state.status = await api("/api/reconnect", { method: "POST", body: {} });
       renderStatus(true);
-      if (!state.status.connected) throw new Error(state.status.error || "No se pudo conectar al teclado.");
+      if (!state.status.connected) throw new Error(state.status.error || "Could not connect to the keyboard.");
       if ($("#page-keys").classList.contains("active")) await loadKeys();
     } catch (err) { toast(err.message, "err"); }
     finally { buttons.forEach((button) => setButtonBusy(button, false)); }
   }
   $("#reconnectBtn").addEventListener("click", reconnect);
   $("#bannerReconnect").addEventListener("click", reconnect);
+  $("#iotRepair")?.addEventListener("click", () => repairIotManager());
 
   $("#shutdownBtn").addEventListener("click", async () => {
     const ok = await confirmDialog(
-      "Cerrar OpenKEY",
-      "Se detendrá el servidor local. La configuración del teclado no cambia.",
-      "Cerrar",
+      "Close Harmony",
+      "The local server will stop. Keyboard settings are unchanged.",
+      "Close",
     );
     if (!ok) return;
     try {
@@ -2758,18 +2539,10 @@ async function boot() {
     } catch {
       // The server may close the connection while shutting down.
     }
-    document.body.innerHTML = '<div class="closed-screen"><h2>OpenKEY se cerró</h2><p>Ya puedes cerrar esta ventana.</p></div>';
+    document.body.innerHTML = '<div class="closed-screen"><h2>Harmony has stopped</h2><p>You can close this window.</p></div>';
   });
 
   await loadStatus(true);
-  try {
-    renderMusicStatus(await api("/api/music/status"));
-    scheduleMusicPoll();
-  } catch { /* the music service is optional */ }
-  try {
-    renderRippleStatus(await api("/api/ripple/status"));
-    scheduleRipplePoll();
-  } catch { /* the ripple service is optional */ }
   if (state.status?.connected && $("#page-keys").classList.contains("active")) await loadKeys();
   if (state.status?.connected && $("#page-macros").classList.contains("active") && !state.macros.loaded) {
     state.macros.loaded = true;

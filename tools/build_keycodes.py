@@ -10,14 +10,14 @@ for e in keymap:
         by_hid[h] = e
 
 LABELS = {
-    41: "Esc", 42: "Retroceso", 43: "Tab", 44: "Espacio", 57: "Bloq Mayús",
-    40: "Enter", 73: "Insert", 76: "Supr", 74: "Inicio", 77: "Fin",
-    75: "Re Pág", 78: "Av Pág", 70: "Impr Pant", 71: "Bloq Despl", 72: "Pausa",
-    101: "Menú contextual", 79: "→", 80: "←", 81: "↓", 82: "↑",
-    83: "Bloq Num", 84: "Num /", 85: "Num *", 86: "Num -", 87: "Num +",
+    41: "Esc", 42: "Backspace", 43: "Tab", 44: "Space", 57: "Caps Lock",
+    40: "Enter", 73: "Insert", 76: "Delete", 74: "Home", 77: "End",
+    75: "PgUp", 78: "PgDn", 70: "Print Screen", 71: "Scroll Lock", 72: "Pause",
+    101: "Menu", 79: "→", 80: "←", 81: "↓", 82: "↑",
+    83: "Num Lock", 84: "Num /", 85: "Num *", 86: "Num -", 87: "Num +",
     88: "Num Enter", 99: "Num .",
-    224: "Ctrl izq", 225: "Shift izq", 226: "Alt izq", 227: "Win izq",
-    228: "Ctrl der", 229: "Shift der", 230: "Alt der", 231: "Win der",
+    224: "Left Ctrl", 225: "Left Shift", 226: "Left Alt", 227: "Left Win",
+    228: "Right Ctrl", 229: "Right Shift", 230: "Right Alt", 231: "Right Win",
 }
 
 groups = []
@@ -37,32 +37,32 @@ def add(group, hids, custom=None):
         groups.append({"group": group, "keys": keys})
 
 
-add("Letras", list(range(4, 30)))
-add("Números", list(range(30, 40)))
+add("Letters", list(range(4, 30)))
+add("Numbers", list(range(30, 40)))
 add("F1–F12", list(range(58, 70)))
-add("Edición", [41, 42, 43, 44, 57, 40, 73, 76, 74, 77, 75, 78, 70, 71, 72, 101])
-add("Flechas", [80, 82, 81, 79])
-add("Símbolos", [53, 45, 46, 47, 48, 49, 51, 52, 54, 55, 56])
-add("Modificadores", [224, 225, 226, 227, 228, 229, 230, 231])
-add("Teclado numérico", list(range(83, 100)))
-add("Multimedia", [], custom=[
-    {"hid": 50391552, "label": "Volumen -"},
-    {"hid": 50389504, "label": "Silenciar"},
-    {"hid": 50391296, "label": "Volumen +"},
-    {"hid": 50384128, "label": "Reproducir / Pausa"},
-    {"hid": 50378240, "label": "Pista anterior"},
-    {"hid": 50377984, "label": "Pista siguiente"},
-    {"hid": 50378496, "label": "Detener"},
-    {"hid": 50369025, "label": "Calculadora"},
-    {"hid": 50340098, "label": "Buscar"},
-    {"hid": 50365185, "label": "Música"},
+add("Editing", [41, 42, 43, 44, 57, 40, 73, 76, 74, 77, 75, 78, 70, 71, 72, 101])
+add("Arrows", [80, 82, 81, 79])
+add("Symbols", [53, 45, 46, 47, 48, 49, 51, 52, 54, 55, 56])
+add("Modifiers", [224, 225, 226, 227, 228, 229, 230, 231])
+add("Numpad", list(range(83, 100)))
+add("Media", [], custom=[
+    {"hid": 50391552, "label": "Volume -"},
+    {"hid": 50389504, "label": "Mute"},
+    {"hid": 50391296, "label": "Volume +"},
+    {"hid": 50384128, "label": "Play / Pause"},
+    {"hid": 50378240, "label": "Previous track"},
+    {"hid": 50377984, "label": "Next track"},
+    {"hid": 50378496, "label": "Stop"},
+    {"hid": 50369025, "label": "Calculator"},
+    {"hid": 50340098, "label": "Search"},
+    {"hid": 50365185, "label": "Music"},
 ])
-add("Sistema", [], custom=[
-    {"hid": 168361984, "label": "LED encendido/apagado"},
-    {"hid": 218169344, "label": "Cambiar modo LED"},
-    {"hid": 134218496, "label": "Cambiar perfil"},
-    {"hid": 168689664, "label": "Volumen / Brillo"},
-    {"hid": 168558592, "label": "Ahorro de energía"},
+add("System", [], custom=[
+    {"hid": 168361984, "label": "LED on/off"},
+    {"hid": 218169344, "label": "Cycle LED mode"},
+    {"hid": 134218496, "label": "Switch profile"},
+    {"hid": 168689664, "label": "Volume / Brightness"},
+    {"hid": 168558592, "label": "Power save"},
 ])
 
 out = root / "web/keycodes.json"

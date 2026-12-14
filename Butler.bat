@@ -1,6 +1,6 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo Iniciando OpenKEY (alias heredado Butler)...
+echo Starting Harmony (legacy Butler launcher)...
 python run.py
 if errorlevel 1 pause
