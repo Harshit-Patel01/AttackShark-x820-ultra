@@ -1,10 +1,12 @@
+import os
 import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from butler.core import HidError, Keyboard
-from butler.server import DeviceManager, Handler, _read_after_write
+from butler.server import (DeviceManager, Handler, _port_in_use, _probe_harmony,
+                           _read_after_write)
 
 
 class ReliabilityTests(unittest.TestCase):
@@ -21,7 +23,7 @@ class ReliabilityTests(unittest.TestCase):
         manager = DeviceManager()
         first, second = Mock(), Mock()
         manager.kb = first
-        first.read.side_effect = HidError("desconectado")
+        first.read.side_effect = HidError("disconnected")
         second.read.return_value = 42
         with patch("butler.server.Keyboard", return_value=second) as connect:
             self.assertEqual(manager.call(lambda kb: kb.read()), 42)
@@ -33,9 +35,9 @@ class ReliabilityTests(unittest.TestCase):
         manager = DeviceManager()
         keyboard = Mock()
         manager.kb = keyboard
-        keyboard.write.side_effect = HidError("respuesta perdida")
+        keyboard.write.side_effect = HidError("lost response")
         with patch("butler.server.Keyboard") as connect:
-            with self.assertRaisesRegex(HidError, "puede haberse aplicado"):
+            with self.assertRaisesRegex(HidError, "may already have been applied"):
                 manager.call(lambda kb: kb.write(), write=True)
         keyboard.write.assert_called_once()
         connect.assert_not_called()
@@ -43,10 +45,10 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_failed_readback_reports_uncertain_result(self):
         with patch("butler.server.DEV") as manager:
-            manager.call.side_effect = HidError("sin respuesta")
-            with self.assertRaisesRegex(HidError, "no se pudo comprobar"):
+            manager.call.side_effect = HidError("no response")
+            with self.assertRaisesRegex(HidError, "could not be verified"):
                 _read_after_write(lambda kb: kb.get_light())
-            manager.call.assert_called_once()
+            self.assertEqual(manager.call.call_count, 3)
 
     def test_invalid_command_response_is_rejected(self):
         keyboard = Keyboard.__new__(Keyboard)
@@ -54,7 +56,7 @@ class ReliabilityTests(unittest.TestCase):
         keyboard._send = Mock()
         keyboard._read = Mock(return_value=bytes([0] * 64))
         with patch("butler.core.sleep_ms"):
-            with self.assertRaisesRegex(HidError, "Respuesta inesperada"):
+            with self.assertRaisesRegex(HidError, "Unexpected keyboard response"):
                 keyboard.cmd([143], expect=143)
         self.assertEqual(keyboard._send.call_count, 3)
 
@@ -68,7 +70,7 @@ class ReliabilityTests(unittest.TestCase):
     def test_short_matrix_response_fails(self):
         keyboard = Keyboard.__new__(Keyboard)
         keyboard.cmd = Mock(return_value=bytes([138]))
-        with self.assertRaisesRegex(HidError, "Respuesta incompleta"):
+        with self.assertRaisesRegex(HidError, "Incomplete response"):
             keyboard.get_matrix()
 
     def test_status_reads_identity_once(self):
@@ -123,7 +125,7 @@ class ReliabilityTests(unittest.TestCase):
         body = {"original": base64.b64encode(original).decode(),
                 "data": base64.b64encode(changed).decode()}
         with patch("butler.server.DEV", manager):
-            with self.assertRaisesRegex(ValueError, "cambiaron"):
+            with self.assertRaisesRegex(ValueError, "colors changed"):
                 Handler.__new__(Handler)._set_key_colors(body)
         keyboard.set_key_colors.assert_not_called()
 
@@ -148,6 +150,82 @@ class ReliabilityTests(unittest.TestCase):
         keyboard.set_key_colors.assert_called_once_with(bytes(edited))
         self.assertLess(keyboard.mock_calls.index(unittest.mock.call.set_key_colors(bytes(edited))),
                         keyboard.mock_calls.index(unittest.mock.call.set_light("LightUserPicture", brightness=4, speed=2, option=0)))
+
+
+class PortProbeTests(unittest.TestCase):
+    def test_detects_an_in_use_port(self):
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+            self.assertTrue(_port_in_use("127.0.0.1", port))
+        self.assertFalse(_port_in_use("127.0.0.1", port))
+
+    def test_probe_identifies_a_running_harmony(self):
+        from http.server import ThreadingHTTPServer
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.assertEqual(_probe_harmony("127.0.0.1", port), (True, os.getpid()))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
+
+    def test_probe_accepts_a_legacy_ping(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Legacy(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"ok": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):  # noqa: D401
+                pass
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Legacy)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.assertEqual(_probe_harmony("127.0.0.1", port), (True, None))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
+
+    def test_probe_rejects_a_foreign_server(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Foreign(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"hello": True}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):  # noqa: D401
+                pass
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Foreign)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.assertEqual(_probe_harmony("127.0.0.1", port), (False, None))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":
