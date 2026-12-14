@@ -1,24 +1,29 @@
-"""Local web server for OpenKEY — a lightweight AK820 Ultra configurator."""
+"""Local web server for Harmony — a lightweight X820 Ultra configurator."""
 from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import mimetypes
 import os
+import signal
+import socket
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .audio import MusicSync
-from .core import (Keyboard, HidError, LIGHT_LABELS_ES, LIGHT_MODES, MACRO_BYTES,
-                   MACRO_SLOTS, REPORT_RATES, SIDE_LIGHT_MODES, SYSTEMS)
-from .ripple import RippleSync, WATER_DROP_DEFAULTS
+from .core import (DONGLE_PIDS, Keyboard, HidError, LIGHT_LABELS, LIGHT_MODES,
+                   MACRO_BYTES, MACRO_SLOTS, REPORT_RATES, SIDE_LIGHT_MODES,
+                   SYSTEMS)
+from .iot_manager import (DYNAMIC_MODES, IotManager, IotManagerError,
+                          missing_services, services_snapshot, start_manager)
 
 if getattr(sys, "frozen", False):
     # PyInstaller onedir/onefile: bundled data lives in _MEIPASS (the
@@ -54,7 +59,7 @@ COMBO_NAMES = {0xE0: "Ctrl", 0xE1: "Shift", 0xE2: "Alt", 0xE3: "Win",
 
 def key_label(hid: int) -> str:
     if hid == 0:
-        return "Desactivada"
+        return "Disabled"
     if hid <= 0xFF and hid in BY_HID:
         return BY_HID[hid]["value"]
     if hid > 0xFFFF:
@@ -68,12 +73,12 @@ def key_label(hid: int) -> str:
 def decode_group(group: bytes) -> dict:
     g = list(group)
     if g == [0, 0, 0, 0]:
-        return {"type": "disabled", "label": "Desactivada"}
+        return {"type": "disabled", "label": "Disabled"}
     if g[0] == 0 and g[1] == 0 and g[3] == 0:
         return {"type": "key", "hid": g[2], "label": key_label(g[2])}
     if g[0] == 9:
-        mode_names = {0: "Repetir", 1: "Alternar", 2: "Mantener"}
-        mode_label = mode_names.get(g[1], "Repetir")
+        mode_names = {0: "Repeat", 1: "Toggle", 2: "Hold"}
+        mode_label = mode_names.get(g[1], "Repeat")
         return {
             "type": "macro",
             "label": f"Macro {g[2] + 1} · {mode_label}",
@@ -83,9 +88,9 @@ def decode_group(group: bytes) -> dict:
     if g[0] == 10:
         if g[1] == 1 and g[2] == 0:
             return {"type": "fn", "label": "Fn"}
-        return {"type": "function", "label": "Función especial"}
+        return {"type": "function", "label": "Special function"}
     if g[0] == 1:
-        return {"type": "mouse", "label": "Botón de ratón"}
+        return {"type": "mouse", "label": "Mouse button"}
     if g[0] == 0:
         mods = []
         if g[1] in COMBO_NAMES:
@@ -100,7 +105,7 @@ def decode_group(group: bytes) -> dict:
     label = key_label(packed)
     if not label.startswith("0x"):
         return {"type": "function", "hid": packed, "label": label}
-    return {"type": "function", "label": f"Función 0x{g[0]:02X}"}
+    return {"type": "function", "label": f"Function 0x{g[0]:02X}"}
 
 
 class DeviceManager:
@@ -108,6 +113,7 @@ class DeviceManager:
         self.lock = threading.RLock()
         self.kb: Keyboard | None = None
         self.last_error: str | None = None
+        self.last_status: dict | None = None
 
     def close(self):
         with self.lock:
@@ -126,77 +132,234 @@ class DeviceManager:
 
     def call(self, fn, *, write=False):
         with self.lock:
-            kb = self.kb or self._connect()
-            try:
-                return fn(kb)
-            except (HidError, OSError) as exc:
-                self.last_error = str(exc)
-                if write:
-                    self.close()
-                    raise HidError("No se pudo confirmar la escritura; puede haberse aplicado. "
-                                   "Reconecta y lee la configuración antes de volver a intentar.") from exc
-                # One reconnect attempt for stale handles / replugged devices.
+            # While iot_manager is streaming 0x0F frames on the same interface a
+            # HID write/read conflicts with it, so pause and re-attach around it.
+            resumed = IOT.active if write else None
+            if resumed:
                 try:
-                    kb = self._connect()
+                    IOT.suspend()
+                except IotManagerError:
+                    resumed = None
+            info = None
+            try:
+                kb = self.kb or self._connect()
+                info = getattr(kb, "info", None)
+                try:
                     return fn(kb)
-                except Exception as exc2:  # noqa: BLE001
-                    self.last_error = str(exc2)
-                    self.close()
-                    raise
+                except (HidError, OSError) as exc:
+                    self.last_error = str(exc)
+                    if write:
+                        self.close()
+                        raise HidError("Could not confirm the write; it may already have been applied. "
+                                       "Reconnect and read the configuration before trying again.") from exc
+                    # One reconnect attempt for stale handles / replugged devices.
+                    try:
+                        kb = self._connect()
+                        info = getattr(kb, "info", None)
+                        return fn(kb)
+                    except Exception as exc2:  # noqa: BLE001
+                        self.last_error = str(exc2)
+                        self.close()
+                        raise
+            finally:
+                if resumed:
+                    try:
+                        IOT.start(resumed, info)
+                    except IotManagerError as exc:
+                        _log_iot_error(exc)
 
-    def status(self) -> dict:
+    def status(self, io: bool = True) -> dict:
+        if not io and self.last_status is not None:
+            return self.last_status
         try:
-            return self.call(lambda kb: kb.status())
+            status = self.call(lambda kb: kb.status())
         except Exception as exc:  # noqa: BLE001
             return {"connected": False, "error": str(exc)}
+        self.last_status = status
+        return status
 
 
 DEV = DeviceManager()
 
-
-def _music_send(frame: bytes) -> None:
-    DEV.call(lambda kb: kb.send_sync_color(frame), write=True)
-
-
-def _music_get_light():
-    return DEV.call(lambda kb: kb.get_light())
+# iot_manager only runs when the official driver is installed. Everything in
+# Harmony keeps working without it; only the two sync slots need the bridge.
+IOT = IotManager()
 
 
-def _music_set_light(mode, brightness, speed, rgb, dazzle, option):
-    DEV.call(lambda kb: kb.set_light(mode, brightness=brightness, speed=speed,
-                                     rgb=rgb, dazzle=dazzle, option=option), write=True)
+def _dynamic_hint() -> dict:
+    try:
+        state = IOT.status()
+    except Exception as exc:  # noqa: BLE001
+        state = {"available": False, "active": None, "error": str(exc)}
+    try:
+        state["services"] = services_snapshot()
+    except Exception:  # noqa: BLE001
+        pass
+    return state
 
 
-MUSIC = MusicSync(_music_send, _music_get_light, _music_set_light)
-RIPPLE = RippleSync(_music_send, _music_get_light, _music_set_light, LAYOUT)
+def _log_iot_diagnostics() -> None:
+    """Startup check: say what iot_manager is missing, if anything."""
+    if sys.stdout is None:
+        return
+    try:
+        snapshot = services_snapshot()
+    except Exception:  # noqa: BLE001
+        return
+    if not snapshot["installed"]:
+        print("[iot] iot_manager is not installed. Screen color and Music flow need "
+              "the official driver; everything else works without it.")
+        return
+    if not snapshot["manager"]["running"]:
+        print("[iot] iot_manager is installed but not running; Harmony starts it "
+              "when you pick Screen color or Music flow.")
+    missing = missing_services(snapshot)
+    if missing:
+        print("[iot] worker services not running: " + ", ".join(missing)
+              + ". Harmony starts them on demand.")
 
 
-def _color_tuple(value) -> tuple[int, int, int]:
-    if isinstance(value, str):
-        text = value.strip().lstrip("#")
-        if len(text) == 6:
+def _start_iot_at_startup() -> None:
+    """Bring iot_manager up on launch so the effects need no manual step."""
+    try:
+        snapshot = services_snapshot(ttl=0)
+    except Exception:  # noqa: BLE001
+        return
+    if not snapshot["installed"] or snapshot["manager"]["running"]:
+        return
+    if sys.stdout is not None:
+        print("[iot] starting iot_manager …")
+    try:
+        start_manager()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _log_iot_error(exc: Exception) -> None:
+    """Keep the reason visible in the console that runs Harmony."""
+    if sys.stderr is not None:
+        sys.stderr.write(f"[iot_manager] {exc}\n")
+        sys.stderr.flush()
+
+
+class dynamic_light:
+    """Pause the iot_manager frame stream while a HID write is in flight.
+
+    ``requested`` is the effect being written now (if it is one of the sync
+    slots). ``resume`` restarts whatever was running before the write, which is
+    what side-light or colour edits need while Screen color / Music flow stays
+    selected; picking a static effect passes neither and leaves the stream off.
+    """
+
+    def __init__(self, requested: str | None = None, resume: bool = False) -> None:
+        self.requested = requested
+        self.resume = resume
+        self.previous = IOT.active
+
+    def __enter__(self):
+        if IOT.active:
             try:
-                return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
-            except ValueError:
-                pass
-    if isinstance(value, (list, tuple)) and len(value) == 3:
-        return tuple(max(0, min(255, int(c))) for c in value)
-    raise ValueError("Color no válido")
+                if self.requested or self.resume:
+                    IOT.suspend()
+                else:
+                    IOT.stop()
+            except IotManagerError as exc:
+                _log_iot_error(exc)
+        return self
+
+    def __exit__(self, *exc_info):
+        mode = self.requested if self.requested else (
+            self.previous if self.resume and not exc_info[0] else None)
+        if mode:
+            # Attach to the collection Harmony is actually writing to.
+            kb = getattr(DEV, "kb", None)
+            info = getattr(kb, "info", None)
+            if info is not None and info.pid in DONGLE_PIDS:
+                # The official app waits ~1-3 s before starting the sync
+                # feature; the 2.4G dongle needs a moment to hand the slot over
+                # to the keyboard, otherwise the first frames are dropped.
+                time.sleep(0.4)
+            try:
+                IOT.start(mode, info)
+            except IotManagerError as exc:
+                _log_iot_error(exc)
+        return False
+
+
+def dynamic_mode_for(mode: str) -> str | None:
+    return DYNAMIC_MODES[mode][0] if mode in DYNAMIC_MODES else None
+
+
+def _light_from_body(mode: str, body: dict, rgb: int) -> dict:
+    """Describe the effect we just wrote.
+
+    The firmware does not answer the 0x87 light read while a sync slot
+    (Screen color / Music flow) is selected, so the verification read is skipped
+    for those and the values we sent are reported back instead.
+    """
+    idx = LIGHT_MODES.index(mode) if mode in LIGHT_MODES else 0
+    return {
+        "mode": mode,
+        "label": LIGHT_LABELS.get(mode, mode),
+        "modeIndex": idx,
+        "brightness": max(0, min(4, int(body.get("brightness", 4)))),
+        "speed": max(0, min(4, int(body.get("speed", 2)))),
+        "option": max(0, min(15, int(body.get("option", 0)))),
+        "rgb": rgb,
+        "dazzle": bool(body.get("dazzle", False)),
+        "raw": "",
+    }
+
+
+def _side_light_from_body(mode: str, body: dict, rgb: int) -> dict:
+    """Side-strip twin of :func:`_light_from_body` (Music flow on the strip)."""
+    idx = SIDE_LIGHT_MODES.index(mode) if mode in SIDE_LIGHT_MODES else 0
+    return {
+        "mode": mode,
+        "label": LIGHT_LABELS.get(mode, mode),
+        "modeIndex": idx,
+        "brightness": max(0, min(4, int(body.get("brightness", 4)))),
+        "speed": max(0, min(4, int(body.get("speed", 2)))),
+        "option": max(0, min(15, int(body.get("option", 0)))),
+        "rgb": rgb,
+        "dazzle": bool(body.get("dazzle", False)),
+        "raw": "",
+    }
 
 
 def _read_after_write(fn):
+    last: Exception | None = None
+    for attempt in range(3):
+        try:
+            result = DEV.call(fn)
+            if result is not None:
+                return result
+        except (HidError, OSError) as exc:
+            last = exc
+        time.sleep(0.12 if attempt == 0 else 0.25)
+    raise HidError("The write was sent but could not be verified. "
+                   "Reconnect and read the configuration before trying again.") from last
+
+
+def _read_or_describe(read_fn, describe) -> dict:
+    """Read the light back, but never fail an already-applied write over it.
+
+    The 2.4G dongle and the sync-light slots do not always answer 0x87/0x88, and
+    the official app never verifies these writes (it just waits ~1 s). When the
+    read-back is unavailable we report the values that were written.
+    """
     try:
-        result = DEV.call(fn)
-        if result is None:
-            raise HidError("El teclado no devolvió los valores solicitados")
-        return result
-    except (HidError, OSError) as exc:
-        raise HidError("La escritura se envió, pero no se pudo comprobar. "
-                       "Reconecta y lee la configuración antes de volver a intentar.") from exc
+        return _read_after_write(read_fn)
+    except HidError as exc:
+        if sys.stderr is not None:
+            sys.stderr.write(
+                f"[light] read-back unavailable, reporting the written values: {exc}\n")
+            sys.stderr.flush()
+        return describe()
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "OpenKEY/1.2.1"
+    server_version = "Harmony/1.2.1"
 
     def log_message(self, fmt, *args):  # noqa: D401
         # Keep the console useful but not noisy. pythonw has no stderr, and
@@ -238,12 +401,18 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if path == "/api/status":
-                self._json(DEV.status())
+                status = DEV.status(io=not IOT.active)
+                status["iotManager"] = _dynamic_hint()
+                self._json(status)
+                return
+            if path == "/api/iot":
+                self._json(_dynamic_hint())
                 return
             if path == "/api/meta":
                 self._json({
-                    "lightModes": [{"name": n, "label": LIGHT_LABELS_ES.get(n, n)} for n in LIGHT_MODES],
-                    "sideLightModes": [{"name": n, "label": LIGHT_LABELS_ES.get(n, n)} for n in SIDE_LIGHT_MODES],
+                    "lightModes": [{"name": n, "label": LIGHT_LABELS.get(n, n)}
+                                  for n in LIGHT_MODES if n != "LightMusicFollow3"],
+                    "sideLightModes": [{"name": n, "label": LIGHT_LABELS.get(n, n)} for n in SIDE_LIGHT_MODES],
                     "reportRates": REPORT_RATES,
                     "systems": list(SYSTEMS.keys()),
                 })
@@ -259,14 +428,6 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/key-colors":
                 colors = DEV.call(lambda kb: kb.get_key_colors())
                 self._json({"data": base64.b64encode(colors).decode("ascii")})
-                return
-            if path == "/api/music/status":
-                MUSIC.touch()
-                self._json(MUSIC.status())
-                return
-            if path == "/api/ripple/status":
-                RIPPLE.touch()
-                self._json(RIPPLE.status())
                 return
             if path == "/api/macros":
                 qs = parse_qs(parsed.query)
@@ -284,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self._keys(profile, layer))
                 return
             if path == "/api/ping":
-                self._json({"ok": True})
+                self._json({"ok": True, "app": "Harmony", "pid": os.getpid()})
                 return
             self._static(path)
         except Exception as exc:  # noqa: BLE001
@@ -301,70 +462,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(DEV.status())
                 return
             if path == "/api/shutdown":
+                try:
+                    IOT.stop()
+                except Exception:  # noqa: BLE001
+                    pass
                 self._json({"ok": True})
                 threading.Timer(0.3, self.server.shutdown).start()
-                return
-            if path == "/api/music/start":
-                if RIPPLE.status().get("running"):
-                    RIPPLE.stop()
-                MUSIC.touch()
-                self._json(MUSIC.start(
-                    source=str(body.get("source", "audio")),
-                    gain=float(body.get("gain", 10)),
-                    mode=str(body.get("mode", "spectrum")),
-                    color=_color_tuple(body.get("color", "#00FFFF")),
-                    fps=int(body.get("fps", 20)),
-                ))
-                return
-            if path == "/api/music/stop":
-                self._json(MUSIC.stop())
-                return
-            if path == "/api/music/config":
-                MUSIC.touch()
-                color = body.get("color")
-                self._json(MUSIC.configure(
-                    gain=body.get("gain"),
-                    mode=body.get("mode"),
-                    color=_color_tuple(color) if color is not None else None,
-                    fps=body.get("fps"),
-                ))
-                return
-            if path == "/api/ripple/start":
-                if MUSIC.status().get("running"):
-                    MUSIC.stop()
-                RIPPLE.touch()
-                color = body.get("color", WATER_DROP_DEFAULTS["color"])
-                self._json(RIPPLE.start(
-                    color_mode=str(body.get("colorMode", WATER_DROP_DEFAULTS["colorMode"])),
-                    color=_color_tuple(color),
-                    expansion=float(body.get("expansion", WATER_DROP_DEFAULTS["expansion"])),
-                    lifetime=float(body.get("lifetime", WATER_DROP_DEFAULTS["lifetime"])),
-                    thickness=float(body.get("thickness", WATER_DROP_DEFAULTS["thickness"])),
-                    max_radius=float(body.get("maxRadius", WATER_DROP_DEFAULTS["maxRadius"])),
-                    fps=int(body.get("fps", WATER_DROP_DEFAULTS["fps"])),
-                    include_modifiers=bool(body.get("includeModifiers", WATER_DROP_DEFAULTS["includeModifiers"])),
-                ))
-                return
-            if path == "/api/ripple/stop":
-                self._json(RIPPLE.stop())
-                return
-            if path == "/api/ripple/config":
-                RIPPLE.touch()
-                color = body.get("color")
-                self._json(RIPPLE.configure(
-                    color_mode=body.get("colorMode"),
-                    color=_color_tuple(color) if color is not None else None,
-                    expansion=body.get("expansion"),
-                    lifetime=body.get("lifetime"),
-                    thickness=body.get("thickness"),
-                    max_radius=body.get("maxRadius"),
-                    fps=body.get("fps"),
-                    include_modifiers=body.get("includeModifiers"),
-                ))
-                return
-            if path == "/api/ripple/trigger":
-                RIPPLE.touch()
-                self._json(RIPPLE.trigger(body.get("x"), body.get("y")))
                 return
             if path == "/api/macros":
                 self._json(self._set_macro(body))
@@ -404,7 +507,10 @@ class Handler(BaseHTTPRequestHandler):
                 DEV.call(lambda kb: kb.reset(), write=True)
                 self._json({"ok": True, "status": DEV.status()})
                 return
-            self._json({"error": "Ruta no encontrada"}, 404)
+            if path == "/api/iot/repair":
+                self._json(IOT.repair())
+                return
+            self._json({"error": "Route not found"}, 404)
         except Exception as exc:  # noqa: BLE001
             if sys.stderr is not None:
                 traceback.print_exc()
@@ -421,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
         except AttributeError:  # Python < 3.9
             inside = str(candidate).startswith(str(WEB.resolve()) + os.sep)
         if not inside or not candidate.is_file():
-            self._send(404, b"No encontrado", "text/plain; charset=utf-8")
+            self._send(404, b"Not found", "text/plain; charset=utf-8")
             return
         ctype, _ = mimetypes.guess_type(str(candidate))
         ctype = ctype or "application/octet-stream"
@@ -452,9 +558,9 @@ class Handler(BaseHTTPRequestHandler):
         idx = int(body["index"])
         key = BY_SLOT.get(idx)
         if key is None:
-            raise ValueError("Esa tecla no existe en el mapa")
+            raise ValueError("That key does not exist in the map")
         if key.get("code") == "Fn":
-            raise ValueError("La tecla Fn no se puede reasignar desde OpenKEY")
+            raise ValueError("The Fn key cannot be reassigned from Harmony")
         if body.get("reset"):
             group = key.get("default") or [0, 0, 0, 0]
         elif "group" in body:
@@ -467,70 +573,107 @@ class Handler(BaseHTTPRequestHandler):
                 group = [(hid >> 24) & 0xFF, (hid >> 16) & 0xFF,
                          (hid >> 8) & 0xFF, hid & 0xFF]
         else:
-            raise ValueError("Falta la tecla destino")
+            raise ValueError("Missing target key")
         DEV.call(lambda kb: kb.set_key_group(profile, idx, group, layer), write=True)
         return {"ok": True}
+
+    def _other_dynamic(self, key: str) -> str | None:
+        status = getattr(DEV, "last_status", None)
+        if not isinstance(status, dict):
+            return None
+        section = status.get(key)
+        if not isinstance(section, dict):
+            return None
+        return dynamic_mode_for(section.get("mode", ""))
 
     def _set_light(self, body: dict) -> dict:
         rgb = body.get("rgb", 0xFFFFFF)
         if isinstance(rgb, str):
             rgb = int(rgb.lstrip("#"), 16)
-        DEV.call(lambda kb: kb.set_light(
-            body.get("mode", "LightAlwaysOn"),
-            brightness=int(body.get("brightness", 4)),
-            speed=int(body.get("speed", 2)),
-            rgb=int(rgb),
-            dazzle=bool(body.get("dazzle", False)),
-            option=int(body.get("option", 0)),
-        ), write=True)
-        return {"ok": True, "light": _read_after_write(lambda kb: kb.get_light())}
+        mode = body.get("mode", "LightAlwaysOn")
+        dynamic = dynamic_mode_for(mode)
+        target = dynamic or self._other_dynamic("sideLight")
+        # The read-back has to happen inside the pause too: iot_manager streams
+        # 0x0F frames on the same interface and would answer the 0x87 read
+        # instead of the firmware, which then looks like a write failure.
+        with dynamic_light(target):
+            DEV.call(lambda kb: kb.set_light(
+                mode,
+                brightness=int(body.get("brightness", 4)),
+                speed=int(body.get("speed", 2)),
+                rgb=int(rgb),
+                dazzle=bool(body.get("dazzle", False)),
+                option=int(body.get("option", 0)),
+            ), write=True)
+            if dynamic:
+                light = _light_from_body(mode, body, int(rgb))
+            else:
+                light = _read_or_describe(
+                    lambda kb: kb.get_light(),
+                    lambda: _light_from_body(mode, body, int(rgb)))
+        if isinstance(getattr(DEV, "last_status", None), dict):
+            DEV.last_status["light"] = light
+        return {"ok": True, "light": light, "iotManager": _dynamic_hint()}
 
     def _set_key_colors(self, body: dict) -> dict:
         try:
             original = base64.b64decode(body["original"], validate=True)
             edited = base64.b64decode(body["data"], validate=True)
         except (KeyError, ValueError) as exc:
-            raise ValueError("Datos de colores no válidos") from exc
+            raise ValueError("Invalid color data") from exc
         if len(original) != 384 or len(edited) != 384:
-            raise ValueError("La matriz de colores debe tener 384 bytes")
+            raise ValueError("The colour matrix must be 384 bytes")
         allowed = {key["index"] for key in LAYOUT.get("keys", [])
                    if key.get("type") not in ("knob", "knob-group")
                    and isinstance(key.get("index"), int) and 0 <= key["index"] < 126}
         for i in range(384):
             if original[i] != edited[i] and i // 3 not in allowed:
-                raise ValueError("No se puede cambiar una posición desconocida")
+                raise ValueError("Cannot change an unknown position")
 
         def apply(kb):
             current = kb.get_key_colors()
             if current != original:
-                raise ValueError("Los colores del teclado cambiaron. Vuelve a leerlos antes de aplicar.")
+                raise ValueError("The keyboard colors changed. Read them again before applying.")
             light = kb.get_light()
             if light is None:
-                raise HidError("No se pudo leer el modo de iluminación actual")
+                raise HidError("Could not read the current lighting mode")
             kb.set_key_colors(edited)
             if kb.get_key_colors()[:378] != edited[:378]:
-                raise HidError("La lectura posterior no coincide con los colores enviados")
+                raise HidError("The read-back does not match the colours that were sent")
             kb.set_light("LightUserPicture", brightness=light["brightness"], speed=light["speed"], option=0)
             actual = kb.get_light()
             if actual is None or actual["mode"] != "LightUserPicture":
-                raise HidError("No se pudo confirmar la activación del modo personalizado")
+                raise HidError("Could not confirm that custom mode was enabled")
             return actual
-        light = DEV.call(apply, write=True)
+        with dynamic_light():
+            light = DEV.call(apply, write=True)
         return {"ok": True, "data": base64.b64encode(edited).decode("ascii"), "light": light}
 
     def _set_side_light(self, body: dict) -> dict:
         rgb = body.get("rgb", 0xFFFFFF)
         if isinstance(rgb, str):
             rgb = int(rgb.lstrip("#"), 16)
-        DEV.call(lambda kb: kb.set_side_light(
-            body.get("mode", "LightAlwaysOn"),
-            brightness=int(body.get("brightness", 4)),
-            speed=int(body.get("speed", 2)),
-            rgb=int(rgb),
-            dazzle=bool(body.get("dazzle", False)),
-            option=int(body.get("option", 0)),
-        ), write=True)
-        return {"ok": True, "sideLight": _read_after_write(lambda kb: kb.get_side_light())}
+        mode = body.get("mode", "LightAlwaysOn")
+        dynamic = dynamic_mode_for(mode)
+        target = dynamic or self._other_dynamic("light")
+        with dynamic_light(target):
+            DEV.call(lambda kb: kb.set_side_light(
+                mode,
+                brightness=int(body.get("brightness", 4)),
+                speed=int(body.get("speed", 2)),
+                rgb=int(rgb),
+                dazzle=bool(body.get("dazzle", False)),
+                option=int(body.get("option", 0)),
+            ), write=True)
+            if dynamic:
+                side_light = _side_light_from_body(mode, body, int(rgb))
+            else:
+                side_light = _read_or_describe(
+                    lambda kb: kb.get_side_light(),
+                    lambda: _side_light_from_body(mode, body, int(rgb)))
+        if isinstance(getattr(DEV, "last_status", None), dict):
+            DEV.last_status["sideLight"] = side_light
+        return {"ok": True, "sideLight": side_light, "iotManager": _dynamic_hint()}
 
     def _settings(self, body: dict) -> dict:
         if "profile" in body:
@@ -548,38 +691,36 @@ class Handler(BaseHTTPRequestHandler):
                 deep_bt=s.get("deepBt"), deep_wired=s.get("deepWired")), write=True)
         status = DEV.status()
         if not status.get("connected") or status.get("errors"):
-            raise HidError("Los ajustes se enviaron, pero no se pudo leer el estado completo. "
-                           "Reconecta y comprueba los valores antes de volver a intentar.")
+            raise HidError("Settings were sent but the full state could not be read. "
+                           "Reconnect and check the values before trying again.")
         return {"ok": True, "status": status}
 
     def _screen_image(self, body: dict) -> dict:
         left = int(body["left"]); top = int(body["top"])
         right = int(body["right"]); bottom = int(body["bottom"])
         if not (0 <= left < right <= 128 and 0 <= top < bottom <= 128):
-            raise ValueError("Área de imagen no válida")
+            raise ValueError("Invalid image area")
         try:
             if "frames" in body:
                 raw_frames = body["frames"]
                 if not isinstance(raw_frames, list) or not raw_frames:
-                    raise ValueError("Lista de cuadros no válida")
+                    raise ValueError("Invalid frame list")
                 frames = [base64.b64decode(item, validate=True) for item in raw_frames]
                 delay = int(body.get("delay", 0))
             else:
                 frames = [base64.b64decode(body["data"])]
                 delay = 0
         except (TypeError, ValueError) as exc:
-            raise ValueError("Datos de imagen no válidos") from exc
+            raise ValueError("Invalid image data") from exc
         if len(frames) > 255:
-            raise ValueError("La pantalla admite como máximo 255 cuadros")
+            raise ValueError("The screen supports at most 255 frames")
         expected = (right - left) * (bottom - top) * 2
         for index, frame in enumerate(frames):
             if len(frame) != expected:
-                raise ValueError(f"Tamaño incorrecto en el cuadro {index} ({len(frame)} != {expected})")
+                raise ValueError(f"Wrong size at frame {index} ({len(frame)} != {expected})")
         total = sum(len(frame) for frame in frames)
         if total > 4 * 1024 * 1024:
-            raise ValueError("La animación es demasiado grande (máximo 4 MB)")
-        if len(frames) > 1 and (MUSIC.status().get("running") or RIPPLE.status().get("running")):
-            raise ValueError("Detén la sincronización de música u onda reactiva antes de subir una animación")
+            raise ValueError("Animation is too large (4 MB maximum)")
         pin = body.get("pin")
         pin = True if pin is None else bool(pin)
         state = {"pinned": False, "pinError": None}
@@ -617,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
             return profiles
         return {
-            "app": "OpenKEY",
+            "app": "Harmony",
             "kind": "keymaps",
             "version": 1,
             "device": "Attack Shark X820 Ultra",
@@ -627,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
     def _keys_restore(self, body: dict) -> dict:
         profiles = body.get("profiles")
         if not isinstance(profiles, dict) or not profiles:
-            raise ValueError("El archivo no contiene perfiles de teclas válidos")
+            raise ValueError("The file does not contain valid key profiles")
         fn_slot = next((k["index"] for k in LAYOUT.get("keys", [])
                         if k.get("code") == "Fn" and isinstance(k.get("index"), int)), 65)
         parsed_matrices: list[tuple[int, int, bytes]] = []
@@ -641,20 +782,20 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 blob = bytearray(bytes.fromhex(raw_hex.strip()))
                 if len(blob) != 512:
-                    raise ValueError(f"La matriz del perfil {prof} capa {lay} no tiene 512 bytes")
+                    raise ValueError(f"Profile {prof} layer {lay} matrix is not 512 bytes")
                 # Never overwrite the physical Fn key on layer 0.
                 if lay == 0 and 0 <= fn_slot < 128:
                     blob[fn_slot * 4:fn_slot * 4 + 4] = bytes([10, 1, 0, 0])
                 parsed_matrices.append((prof, lay, bytes(blob)))
         if not parsed_matrices:
-            raise ValueError("No se encontraron capas válidas para restaurar")
+            raise ValueError("No valid layers found to restore")
 
         def apply_all(kb):
             for prof, lay, data in parsed_matrices:
                 kb.set_matrix_bulk(prof, lay, data)
                 readback = kb.get_matrix(prof, lay)
                 if readback != data:
-                    raise HidError(f"La verificación falló en el perfil {prof} capa {lay}")
+                    raise HidError(f"Verification failed on profile {prof} layer {lay}")
             return len(parsed_matrices)
 
         restored = DEV.call(apply_all, write=True)
@@ -686,35 +827,126 @@ def open_ui(url: str) -> None:
     webbrowser.open(url)
 
 
+def _port_in_use(host: str, port: int) -> bool:
+    """True when something already accepts connections on ``host:port``.
+
+    Windows lets a second ``SO_REUSEADDR`` bind share a port instead of raising,
+    so the port must be probed explicitly to avoid two instances fighting.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.3)
+        return probe.connect_ex((host, port)) == 0
+
+
+def _probe_harmony(host: str, port: int) -> tuple[bool, int | None]:
+    """Whether ``host:port`` is a running Harmony, and its PID when known."""
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=0.8)
+        try:
+            conn.request("GET", "/api/ping")
+            reply = json.loads(conn.getresponse().read().decode("utf-8", "replace"))
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return False, None
+    if not isinstance(reply, dict):
+        return False, None
+    if reply.get("app") == "Harmony":
+        pid = reply.get("pid")
+        return True, pid if isinstance(pid, int) else None
+    # Builds before the marker answered {"ok": true} only.
+    if reply.get("ok") is True:
+        return True, None
+    return False, None
+
+
+def _stop_running(host: str, port: int, pid: int | None) -> None:
+    """Replace a previous Harmony: ask it to quit, then force it if it lingers.
+
+    Only called for a server ``/api/ping`` identified as Harmony, so an
+    unrelated program that happens to use the port is never terminated.
+    """
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=0.8)
+        try:
+            conn.request("POST", "/api/shutdown")
+            conn.getresponse().read()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+    deadline = time.time() + 4.0
+    while time.time() < deadline:
+        if not _port_in_use(host, port):
+            return
+        time.sleep(0.15)
+    if pid is not None:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + 2.0
+    while time.time() < deadline and _port_in_use(host, port):
+        time.sleep(0.15)
+
+
+def _reclaim_port(host: str, port: int) -> None:
+    """Make sure ``host:port`` is owned by this instance.
+
+    A second launch replaces the previous Harmony on the same port instead of
+    drifting to the next one, which is what an installed/one-file build wants.
+    """
+    if not _port_in_use(host, port):
+        return
+    found, pid = _probe_harmony(host, port)
+    if not found:
+        return
+    if sys.stdout is not None:
+        print(f"Stopping the previous Harmony instance (pid {pid or 'unknown'}) …")
+    _stop_running(host, port, pid)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="OpenKEY — configurador del AK820 Ultra")
+    parser = argparse.ArgumentParser(description="Harmony — X820 Ultra configurator")
     parser.add_argument("--port", type=int, default=8737)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     args = parser.parse_args(argv)
 
     port = args.port
-    for attempt in range(20):
-        try:
-            httpd = ThreadingHTTPServer((args.host, port), Handler)
-            break
-        except OSError:
-            port += 1
+    # Claim the requested port: replace a previous Harmony on it instead of
+    # drifting to the next one.
+    _reclaim_port(args.host, port)
+    for _ in range(20):
+        # On Windows a second SO_REUSEADDR bind shares the port instead of
+        # failing, so two instances end up fighting over it (the browser then
+        # gets ERR_EMPTY_RESPONSE). Probe first and skip a port that answers.
+        if not _port_in_use(args.host, port):
+            try:
+                httpd = ThreadingHTTPServer((args.host, port), Handler)
+                break
+            except OSError:
+                pass
+        port += 1
     else:
-        raise SystemExit("No encontré un puerto libre")
+        raise SystemExit("No free port found")
 
     url = f"http://{args.host}:{port}/"
     if sys.stdout is not None:
-        print(f"OpenKEY escuchando en {url}")
+        print(f"Harmony listening on {url}")
+    _log_iot_diagnostics()
+    threading.Thread(target=_start_iot_at_startup, daemon=True).start()
     if not args.no_browser:
         threading.Timer(0.6, lambda: open_ui(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\nCerrando…")
+        print("\nClosing…")
     finally:
-        MUSIC.stop()
-        RIPPLE.stop()
+        try:
+            IOT.stop()
+        except Exception:  # noqa: BLE001
+            pass
         DEV.close()
         httpd.server_close()
 

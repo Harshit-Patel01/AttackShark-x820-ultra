@@ -80,9 +80,7 @@ class ScreenFrameTests(unittest.TestCase):
         manager.kb = keyboard
         frame = base64.b64encode(bytes(2 * 2 * 2)).decode()
         body = {"left": 0, "top": 0, "right": 2, "bottom": 2, "frames": [frame]}
-        with patch("butler.server.DEV", manager), patch("butler.server.MUSIC") as music, patch("butler.server.RIPPLE") as ripple:
-            music.status.return_value = {"running": False}
-            ripple.status.return_value = {"running": False}
+        with patch("butler.server.DEV", manager):
             result = Handler.__new__(Handler)._screen_image(body)
         self.assertTrue(result["ok"])
         self.assertTrue(result["pinned"])
@@ -95,9 +93,7 @@ class ScreenFrameTests(unittest.TestCase):
         manager.kb = keyboard
         frame = base64.b64encode(bytes(2 * 2 * 2)).decode()
         body = {"left": 0, "top": 0, "right": 2, "bottom": 2, "frames": [frame], "pin": False}
-        with patch("butler.server.DEV", manager), patch("butler.server.MUSIC") as music, patch("butler.server.RIPPLE") as ripple:
-            music.status.return_value = {"running": False}
-            ripple.status.return_value = {"running": False}
+        with patch("butler.server.DEV", manager):
             result = Handler.__new__(Handler)._screen_image(body)
         self.assertFalse(result["pinned"])
         keyboard.set_screen_playback.assert_not_called()
@@ -105,18 +101,16 @@ class ScreenFrameTests(unittest.TestCase):
     def test_upload_reports_pin_failure_without_failing_the_upload(self):
         from butler.core import HidError
         keyboard = Mock()
-        keyboard.set_screen_playback.side_effect = HidError("sin respuesta")
+        keyboard.set_screen_playback.side_effect = HidError("no response")
         manager = DeviceManager()
         manager.kb = keyboard
         frame = base64.b64encode(bytes(2 * 2 * 2)).decode()
         body = {"left": 0, "top": 0, "right": 2, "bottom": 2, "frames": [frame]}
-        with patch("butler.server.DEV", manager), patch("butler.server.MUSIC") as music, patch("butler.server.RIPPLE") as ripple:
-            music.status.return_value = {"running": False}
-            ripple.status.return_value = {"running": False}
+        with patch("butler.server.DEV", manager):
             result = Handler.__new__(Handler)._screen_image(body)
         self.assertTrue(result["ok"])
         self.assertFalse(result["pinned"])
-        self.assertIn("sin respuesta", result["pinError"])
+        self.assertIn("no response", result["pinError"])
 
 
 if __name__ == "__main__":
