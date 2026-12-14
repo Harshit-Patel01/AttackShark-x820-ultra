@@ -22,33 +22,33 @@ LIGHT_MODES = [
     "LightScreenColor", "LightMusicFollow2", "LightTrain", "LightFireWorks",
     "LightUserColor",
 ]
-LIGHT_LABELS_ES = {
-    "LightOff": "Apagado",
-    "LightAlwaysOn": "Fijo",
-    "LightBreath": "Respiración",
-    "LightNeon": "Neón",
-    "LightWave": "Ola",
-    "LightRipple": "Onda",
-    "LightRaindrop": "Lluvia",
-    "LightSnake": "Serpiente",
-    "LightPressAction": "Al presionar",
-    "LightConverage": "Cobertura",
-    "LightSineWave": "Onda sinusoidal",
-    "LightKaleidoscope": "Caleidoscopio",
-    "LightLineWave": "Onda lineal",
-    "LightUserPicture": "Imagen de usuario",
-    "LightLaser": "Láser",
-    "LightCircleWave": "Onda circular",
-    "LightDazzing": "Destello",
-    "LightRainDown": "Lluvia descendente",
-    "LightMeteor": "Meteoro",
-    "LightPressActionOff": "Al presionar (apagado)",
-    "LightMusicFollow3": "Música 3",
-    "LightScreenColor": "Color de pantalla",
-    "LightMusicFollow2": "Música 2",
-    "LightTrain": "Tren",
-    "LightFireWorks": "Fuegos artificiales",
-    "LightUserColor": "Color de usuario",
+LIGHT_LABELS = {
+    "LightOff": "Off",
+    "LightAlwaysOn": "Solid",
+    "LightBreath": "Breathing",
+    "LightNeon": "Neon",
+    "LightWave": "Wave",
+    "LightRipple": "Ripple",
+    "LightRaindrop": "Rain",
+    "LightSnake": "Snake",
+    "LightPressAction": "On press",
+    "LightConverage": "Coverage",
+    "LightSineWave": "Sine wave",
+    "LightKaleidoscope": "Kaleidoscope",
+    "LightLineWave": "Line wave",
+    "LightUserPicture": "User image",
+    "LightLaser": "Laser",
+    "LightCircleWave": "Circle wave",
+    "LightDazzing": "Dazzle",
+    "LightRainDown": "Rain down",
+    "LightMeteor": "Meteor",
+    "LightPressActionOff": "On press (off)",
+    "LightMusicFollow3": "Music 3",
+    "LightScreenColor": "Screen color",
+    "LightMusicFollow2": "Music flow",
+    "LightTrain": "Train",
+    "LightFireWorks": "Fireworks",
+    "LightUserColor": "User color",
 }
 
 SIDE_LIGHT_MODES = ["LightOff", "LightAlwaysOn", "LightBreath", "LightNeon",
@@ -70,6 +70,17 @@ COMMON_COLORS = {
     0: 0xFF0000, 1: 0xFF4400, 2: 0xFFFF00, 3: 0x00FF00,
     4: 0x00FFFF, 5: 0x0000FF, 6: 0xFF00FF,
 }
+
+# ---------------------------------------------------------- 2.4G dongle layer
+# Behind the 2.4G dongle the keyboard is a separate channel that must be
+# selected and polled before every command. These are the raw control reports
+# the official driver sends with its dongle transport (never checksummed):
+DONGLE_PIDS = frozenset({0x5052, 0x5006})
+DONGLE_SELECT_KEYBOARD = 10
+DONGLE_SELECT_MOUSE = 5
+DONGLE_CMD_SELECT = 0xF6        # 0xF6 <channel>: pick keyboard (10) / mouse (5)
+DONGLE_CMD_STATUS = 0xF7        # 0xF7 -> [canRead, battery..., canSend, ...]
+DONGLE_CMD_NOTICE_READ = 0xFC   # 0xFC: release the buffered keyboard reply
 
 
 def encode_macro(macro: dict[str, Any] | None) -> bytes:
@@ -100,7 +111,7 @@ def encode_macro(macro: dict[str, Any] | None) -> bytes:
         else:
             out.extend([code, high, delay & 0xFF, (delay >> 8) & 0xFF])
     if len(out) > MACRO_BYTES - 4:
-        raise ValueError(f"La macro supera el límite de {MACRO_BYTES - 4} bytes ({len(out)} bytes)")
+        raise ValueError(f"Macro exceeds the {MACRO_BYTES - 4}-byte limit ({len(out)} bytes)")
     out.extend(bytes(MACRO_BYTES - len(out)))
     return bytes(out[:MACRO_BYTES])
 
@@ -174,12 +185,16 @@ class Keyboard:
         info = find_keyboard()
         if info is None:
             raise HidError(
-                "No encontré el teclado. Conecta el X820 Ultra por USB "
-                "(el receptor 2.4G también sirve) y vuelve a intentar.")
+                "Keyboard not found. Connect the X820 Ultra over USB "
+                "(the 2.4G receiver works too) and try again.")
         self.info = info
         self.dev = HidDevice(info)
         self.lock = threading.RLock()
         self._last_io = 0.0
+        # 2.4G dongle transport state (see _dongle_guard below).
+        self.dongle = info.pid in DONGLE_PIDS
+        self._dongle_on: bool | None = None
+        self._dongle_channel: int | None = None
 
     def close(self) -> None:
         with self.lock:
@@ -199,12 +214,84 @@ class Keyboard:
         return bytes(data)
 
     def _send(self, cmd, bit: int = 7) -> None:
+        self._dongle_guard("can_send")
         self.dev.set_feature(self._encode(cmd, bit))
 
     def _read(self, delay: float = 0.012) -> bytes:
+        if self.dongle:
+            self._dongle_guard("can_read")
+            if self._dongle_on:
+                self._raw_send((DONGLE_CMD_NOTICE_READ,))
         if delay:
             time.sleep(delay)
         return self.dev.get_feature(65)
+
+    # ------------------------------------------------------ 2.4G dongle layer
+    def _raw_send(self, payload) -> None:
+        """Send a dongle control report verbatim (no YC checksum)."""
+        if isinstance(payload, int):
+            payload = (payload,)
+        data = bytearray(payload)
+        if len(data) < 64:
+            data += bytes(64 - len(data))
+        self.dev.set_feature(bytes(data))
+
+    def _raw_read(self) -> bytes:
+        return self.dev.get_feature(65)
+
+    def _dongle_probe(self) -> bool:
+        """True when the dongle answers the 0xF7 status report at all.
+
+        Some firmwares present the vendor collection without the dongle control
+        protocol; in that case we leave the raw path untouched.
+        """
+        self._raw_send((DONGLE_CMD_SELECT, DONGLE_SELECT_KEYBOARD))
+        self._dongle_channel = DONGLE_SELECT_KEYBOARD
+        for _ in range(3):
+            sleep_ms(50)
+            self._raw_send((DONGLE_CMD_STATUS,))
+            sleep_ms(10)
+            reply = self._raw_read()
+            if reply and any(reply[:8]):
+                return True
+        return False
+
+    def _dongle_select(self) -> None:
+        if self._dongle_channel == DONGLE_SELECT_KEYBOARD:
+            return
+        self._raw_send((DONGLE_CMD_SELECT, DONGLE_SELECT_KEYBOARD))
+        self._dongle_channel = DONGLE_SELECT_KEYBOARD
+
+    def _dongle_status(self) -> dict[str, bool]:
+        self._raw_send((DONGLE_CMD_STATUS,))
+        sleep_ms(10)
+        reply = self._raw_read()
+        return {
+            "can_read": bool(reply) and reply[0] == 1,
+            "can_send": len(reply) > 5 and reply[5] == 1,
+        }
+
+    def _dongle_guard(self, want: str) -> None:
+        """Mirror the official driver's 2.4G handshake before a report.
+
+        The official app never talks to the dongle directly: for every command
+        on ``CONNECT === "24g"`` it selects the keyboard channel (0xF6), waits
+        until the dongle reports it can send / read (0xF7) and, before a read,
+        posts the 0xFC notice so the buffered reply is released. Without it raw
+        reports reach the dongle but not the keyboard, which is why the 0x87
+        read-back failed only over 2.4G.
+        """
+        if not self.dongle:
+            return
+        if self._dongle_on is None:
+            self._dongle_on = self._dongle_probe()
+        if not self._dongle_on:
+            return
+        self._dongle_select()
+        for _ in range(5):
+            if self._dongle_status()[want]:
+                return
+            sleep_ms(40)
 
     def cmd(self, payload, bit: int = 7, delay: float = 0.012,
             retries: int = 2, expect: int | None = None) -> bytes:
@@ -221,7 +308,7 @@ class Keyboard:
                 return last
             if attempt < retries:
                 sleep_ms(20)
-        raise HidError(f"Respuesta inesperada del teclado para el comando 0x{payload[0]:02X}")
+        raise HidError(f"Unexpected keyboard response for command 0x{payload[0]:02X}")
 
     # ------------------------------------------------------------- identity
     def get_device_id(self) -> int | None:
@@ -279,7 +366,7 @@ class Keyboard:
 
     def set_report_rate(self, rate: int) -> bool:
         if rate not in REPORT_RATE_INDEX:
-            raise ValueError("Velocidad no válida")
+            raise ValueError("Invalid speed")
         self.cmd([3, 0, REPORT_RATE_INDEX[rate]], expect=None, retries=0)
         time.sleep(0.12)
         return True
@@ -300,7 +387,7 @@ class Keyboard:
         if not r or r[0] != 135:
             return None
         idx = r[1]
-        name = LIGHT_MODES[idx] if idx < len(LIGHT_MODES) else f"Modo {idx}"
+        name = LIGHT_MODES[idx] if idx < len(LIGHT_MODES) else f"Mode {idx}"
         speed = MAX_SPEED - r[2]
         bright = r[3]
         option = r[4] >> 4
@@ -313,7 +400,7 @@ class Keyboard:
             rgb = 0xFFFFFF
         return {
             "mode": name,
-            "label": LIGHT_LABELS_ES.get(name, name),
+            "label": LIGHT_LABELS.get(name, name),
             "modeIndex": idx,
             "brightness": bright,
             "speed": max(0, min(MAX_SPEED, speed)),
@@ -324,7 +411,18 @@ class Keyboard:
         }
 
     def get_light(self) -> dict[str, Any] | None:
-        return self._parse_light(self.cmd([135], expect=135))
+        # The 2.4G dongle answers slower than a cable and drops a reply now and
+        # then; retry with growing delays instead of failing the whole request.
+        for delay in (0.03, 0.08, 0.15):
+            for _ in range(2):
+                try:
+                    parsed = self._parse_light(self.cmd([135], expect=135, delay=delay, retries=2))
+                except HidError:
+                    parsed = None
+                if parsed is not None:
+                    return parsed
+                sleep_ms(80)
+        return None
 
     def get_key_colors(self) -> bytes:
         """Read the six raw RGB blocks for custom lighting slot zero."""
@@ -332,14 +430,14 @@ class Keyboard:
         for chunk in range(6):
             data = self.cmd([140, 0, 255, chunk], expect=None, retries=0)
             if len(data) != 64:
-                raise HidError("Respuesta incompleta al leer los colores")
+                raise HidError("Incomplete response while reading colors")
             blocks.append(data)
         return b"".join(blocks)
 
     def set_key_colors(self, data: bytes) -> None:
         """Send the 378-byte user-picture payload used by the official driver."""
         if len(data) != 384:
-            raise ValueError("La matriz de colores debe tener 384 bytes")
+            raise ValueError("The colour matrix must be 384 bytes")
         for chunk in range(7):
             piece = data[chunk * 56:min((chunk + 1) * 56, 378)]
             header = bytes([12, 0, 255, chunk, len(piece), int(chunk == 6), 0, 0])
@@ -348,35 +446,13 @@ class Keyboard:
             sleep_ms(5)
         sleep_ms(120)
 
-    def send_sync_color(self, frame: bytes) -> None:
-        """Send one 21x6 RGB frame with the official 0x0F sync-color command.
-
-        The driver uses seven 56-byte chunks (378 bytes total), a constant
-        chunk length in byte 3, and a last-packet flag in byte 4. The payload
-        is written without waiting for a response; the firmware applies it as
-        an audio-sync frame while the stream is active.
-        """
-        expected = 21 * 6 * 3
-        if len(frame) != expected:
-            raise ValueError(f"El frame de sincronización debe tener {expected} bytes")
-        chunks = (expected + 55) // 56
-        for i in range(chunks):
-            piece = frame[i * 56:(i + 1) * 56]
-            header = bytes([0x0F, 1, i, 56, int(i == chunks - 1), 0, 0, 0])
-            with self.lock:
-                self._send(header + piece.ljust(56, b"\0"), 7)
-
-    def clear_sync_color(self) -> None:
-        """Turn off the last streamed sync frame."""
-        self.send_sync_color(bytes(21 * 6 * 3))
-
     def set_light(self, mode: str | int, brightness: int = 4, speed: int = 2,
                   rgb: int = 0xFFFFFF, dazzle: bool = False,
                   option: int = 0) -> bool:
         idx = LIGHT_MODES.index(mode) if isinstance(mode, str) else int(mode)
         if idx < 0 or idx >= len(LIGHT_MODES):
-            raise ValueError("Modo de luz no válido")
-        bright = max(0, min(5, int(brightness)))
+            raise ValueError("Invalid light mode")
+        bright = max(0, min(4, int(brightness)))
         spd = max(0, min(MAX_SPEED, int(speed)))
         opt = max(0, min(15, int(option)))
         mode_byte = (opt << 4) | (DAZZLE if dazzle else NORMAL)
@@ -406,10 +482,10 @@ class Keyboard:
         if not r or r[0] != 136:
             return None
         idx = r[1]
-        name = SIDE_LIGHT_MODES[idx] if idx < len(SIDE_LIGHT_MODES) else f"Modo {idx}"
+        name = SIDE_LIGHT_MODES[idx] if idx < len(SIDE_LIGHT_MODES) else f"Mode {idx}"
         return {
             "mode": name,
-            "label": LIGHT_LABELS_ES.get(name, name),
+            "label": LIGHT_LABELS.get(name, name),
             "modeIndex": idx,
             "speed": r[2],
             "brightness": r[3],
@@ -420,15 +496,24 @@ class Keyboard:
         }
 
     def get_side_light(self) -> dict[str, Any] | None:
-        return self._parse_side_light(self.cmd([136], expect=136))
+        for delay in (0.03, 0.08, 0.15):
+            for _ in range(2):
+                try:
+                    parsed = self._parse_side_light(self.cmd([136], expect=136, delay=delay, retries=2))
+                except HidError:
+                    parsed = None
+                if parsed is not None:
+                    return parsed
+                sleep_ms(80)
+        return None
 
     def set_side_light(self, mode: str | int, brightness: int = 4, speed: int = 2,
                        rgb: int = 0xFFFFFF, dazzle: bool = False,
                        option: int = 0) -> bool:
         idx = SIDE_LIGHT_INDEX[mode] if isinstance(mode, str) else int(mode)
         if idx < 0 or idx >= len(SIDE_LIGHT_MODES):
-            raise ValueError("Modo de luz lateral no válido")
-        bright = max(0, min(5, int(brightness)))
+            raise ValueError("Invalid side light mode")
+        bright = max(0, min(4, int(brightness)))
         spd = max(0, min(MAX_SPEED, int(speed)))
         opt = max(0, min(15, int(option)))
         n = idx
@@ -465,10 +550,10 @@ class Keyboard:
 
     def set_os_mode(self, system: str) -> bool:
         if system not in SYSTEMS:
-            raise ValueError("Sistema no válido")
+            raise ValueError("Invalid system")
         cur = self.get_kb_option()
         if cur is None:
-            raise HidError("No se pudieron leer las opciones actuales del teclado")
+            raise HidError("Could not read the current keyboard options")
         e = bytearray(8)
         e[0] = 9
         e[1] = SYSTEMS[system]
@@ -495,7 +580,7 @@ class Keyboard:
                   deep_bt: int | None = None, deep_wired: int | None = None) -> bool:
         cur = self.get_sleep()
         if cur is None:
-            raise HidError("No se pudieron leer los ajustes actuales de suspensión")
+            raise HidError("Could not read the current sleep settings")
         vals = {
             "bt": cur["bt"] if bt is None else max(0, min(64800, int(bt))),
             "wired": cur["wired"] if wired is None else max(0, min(64800, int(wired))),
@@ -572,7 +657,7 @@ class Keyboard:
                 break
             sleep_ms(100)
         if not ready:
-            raise HidError("La pantalla no confirmó la imagen (¿está desconectada?)")
+            raise HidError("The screen did not confirm the image (is it disconnected?)")
 
     def _screen_frame(self, data: bytes, frame: int, frames: int, delay: int) -> None:
         """Send one 0x25 frame, split into 56-byte chunks."""
@@ -599,13 +684,13 @@ class Keyboard:
         if not frames:
             raise ValueError("No hay cuadros para enviar")
         if len(frames) > 255:
-            raise ValueError("La pantalla admite como máximo 255 cuadros")
+            raise ValueError("The screen supports at most 255 frames")
         if not (0 <= left < right <= 128 and 0 <= top < bottom <= 128):
-            raise ValueError("Área de imagen no válida")
+            raise ValueError("Invalid image area")
         expected = (right - left) * (bottom - top) * 2
         for index, frame in enumerate(frames):
             if len(frame) != expected:
-                raise ValueError(f"Tamaño de cuadro incorrecto en el cuadro {index}")
+                raise ValueError(f"Wrong frame size at frame {index}")
         delay = max(0, min(255, int(delay)))
         self._screen_start(expected, left, top, right, bottom,
                            frame=0, frames=len(frames), delay=delay)
@@ -626,16 +711,16 @@ class Keyboard:
             # Matrix responses are raw 64-byte data, not command-echo packets.
             r = self.cmd([138, profile, 255, chunk, layer], expect=None, retries=0)
             if len(r) < 64:
-                raise HidError("Respuesta incompleta al leer la matriz de teclas")
+                raise HidError("Incomplete response while reading the key matrix")
             out += r[:64]
         return bytes(out)
 
     def set_key_group(self, profile: int, slot: int, group: list[int] | bytes,
                       layer: int = 0, save: bool = True) -> bool:
         if slot < 0 or slot > 127:
-            raise ValueError("Posición de tecla no válida")
+            raise ValueError("Invalid key position")
         if len(group) != 4:
-            raise ValueError("El grupo de tecla debe tener 4 bytes")
+            raise ValueError("Key group must be 4 bytes")
         e = bytearray(12)
         e[0] = 10
         e[1] = max(0, min(3, int(profile)))
@@ -650,7 +735,7 @@ class Keyboard:
     def set_key_simple(self, profile: int, slot: int, hid: int,
                        layer: int = 0, save: bool = True) -> bool:
         if hid < 0 or hid > 0xFFFFFFFF:
-            raise ValueError("Código de tecla no válido")
+            raise ValueError("Invalid key code")
         if hid <= 0xFF:
             group = [0, 0, hid, 0]
         else:
@@ -661,7 +746,7 @@ class Keyboard:
     def set_matrix_bulk(self, profile: int, layer: int, matrix: bytes) -> None:
         """Write an entire 512-byte key matrix (10 chunks of up to 56 bytes)."""
         if len(matrix) != 512:
-            raise ValueError("La matriz completa debe tener 512 bytes")
+            raise ValueError("The full matrix must be 512 bytes")
         prof = max(0, min(3, int(profile)))
         lay = max(0, min(3, int(layer)))
         total_chunks = (len(matrix) + 55) // 56
@@ -678,12 +763,12 @@ class Keyboard:
     def get_macro(self, slot: int) -> dict[str, Any]:
         """Read a 256-byte macro slot (four 64-byte pages with command 0x8B)."""
         if slot < 0 or slot >= MACRO_SLOTS:
-            raise ValueError("Slot de macro fuera de rango (0–49)")
+            raise ValueError("Macro slot out of range (0–49)")
         out = bytearray()
         for page in range(4):
             r = self.cmd([139, slot & 0xFF, page], expect=None, retries=0)
             if len(r) < 64:
-                raise HidError("Respuesta incompleta al leer la macro")
+                raise HidError("Incomplete response while reading the macro")
             chunk = r[:64]
             out += chunk
             if not any(chunk):
@@ -693,7 +778,7 @@ class Keyboard:
     def set_macro(self, slot: int, macro: dict[str, Any]) -> dict[str, Any]:
         """Write a 256-byte macro slot (up to five 56-byte pages with 0x0B)."""
         if slot < 0 or slot >= MACRO_SLOTS:
-            raise ValueError("Slot de macro fuera de rango (0–49)")
+            raise ValueError("Macro slot out of range (0–49)")
         blob = encode_macro(macro)
         non_zero_pages = 0
         for page in range(5):
@@ -729,19 +814,19 @@ class Keyboard:
         try:
             result["deviceId"], result["usbVersion"] = self.get_identity()
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"identidad y versión USB: {exc}")
+            errors.append(f"USB identity/version: {exc}")
         try:
             result["rfVersion"] = self.get_rf_version()
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"versión RF: {exc}")
+            errors.append(f"RF version: {exc}")
         try:
             result["oled"] = self.get_oled_version()
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"versión OLED: {exc}")
+            errors.append(f"OLED version: {exc}")
         try:
             result["profile"] = self.get_profile()
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"perfil: {exc}")
+            errors.append(f"profile: {exc}")
         try:
             result["reportRate"] = self.get_report_rate()
         except Exception as exc:  # noqa: BLE001
@@ -765,7 +850,7 @@ class Keyboard:
         try:
             result["sleep"] = self.get_sleep()
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"suspensión: {exc}")
+            errors.append(f"sleep: {exc}")
         if errors:
             result["errors"] = errors
         return result

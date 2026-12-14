@@ -196,17 +196,36 @@ def enumerate_hid() -> Iterator[HidDeviceInfo]:
 
 # Known Attack Shark / YC3123 family IDs.
 ATTACK_SHARK_VID = 0x3151
-AK820_PID = 0x5002
+# Wired X820 Ultra (0x5056 on current firmware), older 0x5002, and the
+# 2.4G dongle / wireless receiver presentations.
+AK820_PID = 0x5056
+KEYBOARD_PIDS = (0x5056, 0x5002, 0x5052, 0x5006)
 
 
 def find_keyboard() -> HidDeviceInfo | None:
     devices = list(enumerate_hid())
     candidates = [d for d in devices if d.vid == ATTACK_SHARK_VID]
-    # The wired X820 Ultra exposes a vendor collection with a 64-byte feature report.
+
+    def vendor(d: HidDeviceInfo) -> bool:
+        return d.usage_page == 0xFFFF and d.usage == 2 and d.feature_len >= 9
+
+    # The vendor lighting collection is interface MI_02 on both the cable and
+    # the 2.4G dongle. When several vendor collections enumerate (the dongle
+    # expose more than the cable does), prefer that interface.
     for d in candidates:
-        if d.pid == AK820_PID and d.usage_page == 0xFFFF and d.usage == 2:
+        if d.pid in KEYBOARD_PIDS and vendor(d) and "&MI_02" in d.path.upper():
             return d
-    # Some firmware revisions keep the same collection but expose another PID.
+    # Prefer the vendor lighting collection: usage page 0xFFFF, usage 2,
+    # which is the one that carries the 64-byte feature report. Works the same
+    # over USB and through the 2.4G dongle.
+    for d in candidates:
+        if d.pid in KEYBOARD_PIDS and vendor(d):
+            return d
+    # Fall back to any vendor collection that looks like this keyboard.
+    for d in candidates:
+        if vendor(d):
+            return d
+    # Last resort for firmware revisions with a different product string.
     for d in candidates:
         if ("X820" in d.product or "AK820" in d.product) and d.feature_len >= 9:
             return d
@@ -226,8 +245,8 @@ class HidDevice:
         if self._handle == INVALID_HANDLE_VALUE:
             err = ctypes.get_last_error()
             raise HidError(
-                f"No se pudo abrir el teclado (error {err}). "
-                "Cierra la app oficial si la tienes abierta y reconecta el teclado.")
+                f"Could not open the keyboard (error {err}). "
+                "Close the official app if it is open and reconnect the keyboard.")
 
     def close(self) -> None:
         if self._handle and self._handle != INVALID_HANDLE_VALUE:
@@ -245,7 +264,7 @@ class HidDevice:
         buf = (ctypes.c_ubyte * length)()
         buf[0] = 0
         if not hid.HidD_GetFeature(self._handle, buf, length):
-            raise HidError(f"HidD_GetFeature falló (error {ctypes.get_last_error()})")
+            raise HidError(f"HidD_GetFeature failed (error {ctypes.get_last_error()})")
         return bytes(buf[1:length])
 
     def set_feature(self, data: bytes, length: int = 65) -> None:
@@ -255,7 +274,7 @@ class HidDevice:
         for i, b in enumerate(data[:length - 1]):
             buf[i + 1] = b
         if not hid.HidD_SetFeature(self._handle, buf, length):
-            raise HidError(f"HidD_SetFeature falló (error {ctypes.get_last_error()})")
+            raise HidError(f"HidD_SetFeature failed (error {ctypes.get_last_error()})")
 
 
 def sleep_ms(ms: float) -> None:
