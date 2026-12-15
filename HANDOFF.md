@@ -4,9 +4,7 @@
 
 > **Lighting:** the local preview is approximate and covers **all** the firmware effects over the keyboard geometry, plus a segmented strip for the side light. They do not write to the keyboard on their own: every change to effect, color, brightness, speed or variant is sent instantly; a notice appears only if the write fails. Brightness goes from 0 to 4 (the firmware has no 5; the official driver clamps to 4 as well).
 >
-> **Dynamic effects:** Harmony only writes firmware effects; the frames of `Screen color` and `Music flow` are produced by the local `iot_manager` service of the official driver. On picking one, the UI writes the effect over HID and starts the matching feature in `iot_manager`; any other effect stops it. `Music flow` reacts to the PC audio and the **Variant** buttons choose Upright, Separate or Intersect (Intersect by default). Without the service, `Screen color` stays on a dim white frame and `Music flow` on static bars; the **Dynamic effects** card shows "Not connected" and the error.
->
-> **`iot_manager`:** `butler/iot_manager.py` is a stdlib-only gRPC-Web client for the local service of the official driver (`127.0.0.1:6015`, header `Origin: https://qmk.top`). Flow: `StartClientMonitoring` (open stream) → `session_id`, `AddDeviceFilter`, `ControlFeature(MUSIC_RHYTHM=0 | SCREEN_LIGHT=1, start)` and `ControlDeviceLight(devicePath, MUSIC=0 | SCREEN=1 | OTHER=2)`. The HTTP stream must stay open for as long as the session lives. Before writing configuration over HID (brightness, speed, color, side light) Harmony pauses the stream and resumes it when done. Full detail in `docs/PROTOCOL.md` §4.13.
+> **Dynamic effects:** `Screen color` and `Music flow` are animated by **Harmony itself**: `butler/capture.py` grabs the screen (GDI) or the system audio (WASAPI loopback) and `butler/dynamics.py` streams the frames decoded from the official driver's stack - 42 audio bands with `0x0D` at ~30 fps, the screen's mean RGB with `0x0E` at ~12 fps (over the 2.4G dongle each frame is preceded by a channel poke `0xFE 0x16` / `0xFE 0x08`). Picking one of the two writes the effect over HID and starts the stream; any other effect stops it. The **Variant** buttons choose Upright, Separate or Intersect (Intersect by default). **Speed** on the light sets how fast the bands react; **Music level** (Lighting → Advanced) scales how hard they push, 25-200 %, saved in `localStorage`. If a capture source cannot be opened the slot stays idle (`Screen color` on a dim white frame, `Music flow` on static bars) and the **Dynamic effects** row reports the reason. There is no service in the path: the official driver does not need to be installed or running.
 
 > **Per-key color:** the editor reads 384 bytes with `0x8C`, and only modifies visible positions; it compares the original read before writing. The official driver writes 378 bytes with `0x0C` in seven blocks (six of 56 and one of 42), not 384. Hardware verification covered the write of Esc, the read-back, the activation of `LightUserPicture` and the persistence of the map when changing effect; the full map and the previous effect were restored. After disconnecting and reconnecting USB, the 384 bytes and the lighting mode were preserved identically. A full power-off was not checked, since the device may run on battery. Close the official driver before applying.
 
@@ -14,7 +12,7 @@
 
 > **Reliability update:** the matrix loads when Keys is opened, duplicate state queries were removed and the state gets the ID and USB version with a single response. The manager retries reads on HID errors, but does not repeat failed writes; these may have been applied partially. The matrix returns data without a command header; its length is checked. Tests with mocks: `python -m unittest discover -s tests -v`.
 
-> **Interface:** the assignment panel can search functions by name or category and shows the number of results. Key reads and the main operations have loading states; stale profile/layer responses are discarded. The lighting preview includes a local speed adjustment (0.25×–4×, saved in `localStorage`) to calibrate it against the keyboard; it does not change what is sent. The value calibrated for the X820 Ultra is 2.60× and it stayed as the default.
+> **Interface:** the assignment panel can search functions by name or category and shows the number of results. Key reads and the main operations have loading states; stale profile/layer responses are discarded. Lighting → Advanced has **Music level** (how hard the bands push, 25–200 %) instead of the old preview-speed calibration; the preview animation uses a fixed calibrated scale.
 
 > **Wheel:** in Keys a single wheel is drawn and its panel allows selecting left turn, press and right turn separately; each function keeps its own matrix index.
 
@@ -24,9 +22,9 @@
 
 > **Music diagnostics (historical):** on the keyboard `LightMusicFollow2` was read with brightness 4 and mode byte `0x04`; it did not react to music. At that time Harmony only selected the mode and did not capture audio; the later implementation is described further down. The official driver has a `rhythm_service.exe` that exposes spectrum data for a visualization. The Dazzle read for the music modes was fixed (`0` active, `4` disabled) and tests were added.
 
-> **Later music research:** the user confirmed that "Music Follow" does react with the official driver. This driver uses `rhythm_service.exe` for spectrum data and a lighting-sync path that produces a 21×6 RGB image and sends it with `sendSyncColor` (`0x0F`, chunks of up to 56 bytes). The real `0x8F` read of this X820 Ultra returns `byte[11] == 1`, which the driver interprets as support for USB sync. It is still not verified whether the "Music Follow" option that was tested uses exactly that path and which lighting mode it requires; at that time Harmony did not capture audio yet. The later implementation is described further down. Avoid writing test commands while the official driver is active.
+> **Music research (resolved):** the user confirmed that "Music Follow" reacts with the official driver. A loopback capture of the whole official stack (page + driver services) showed that the sync slots are **not** the old `0x0F` 21×6 RGB image: they are 64-byte feature reports — `0x0D` carries the **42 audio band levels (0..6)** and `0x0E` the **mean RGB of a 16×9 screen downsample**. `butler/dynamics.py` produces both locally. The real `0x8F` read returns `byte[11] == 1`, which the driver interprets as USB sync support.
 
-> **Music (historical, removed):** `butler/audio.py` captured the Windows default output with WASAPI loopback, computed a 1024-sample FFT and sent 21×6 RGB frames with `0x0F` (7 packets of 56 bytes). Hardware verification showed that the keyboard reacts to the frames. It was removed at the user's decision: the app no longer captures audio or keeps streaming threads. The reactive "Water drop" wave (`butler/ripple.py`) met the same fate; it used `GetAsyncKeyState` and the same `0x0F`.
+> **Music (older experiments):** an early `butler/audio.py` captured the default output with WASAPI loopback and sent 21×6 RGB frames with `0x0F`; it was removed once the protocol was decoded. `butler/ripple.py` (`GetAsyncKeyState` + `0x0F`) went the same way. `0x0F` never appears as a write in the current firmware's dynamic path; see `docs/PROTOCOL.md` §4.13.
 
 > **Animated GIF:** the screen accepts several frames. The browser decodes the GIF with `ImageDecoder`, composes each frame at 128×128, computes the common rectangle and sends a single `0xA5` with `frameNum = N` followed by `N` sets of `0x25` with `currentFrame`, `frameNum` and `delay` (ms). Harmony limit: 60 frames and 2 MB; the upload can take several seconds per frame. Above 1.5 MB, the UI allows uploading it in full (slower) or compressing it to 1.5 MB. Above 60 frames, it allows compressing the animation (dropping intermediate frames and adjusting the duration) or using only the first 60. **Verified on hardware: the 3-frame GIF animates on the screen.** Decoding and the strategies were tested in the browser with 3-, 90- and 60-frame GIFs.
 
@@ -76,7 +74,7 @@ The user wants a **more optimized** app to configure the keyboard. They did not 
 - Windows 10/11, Python **3.10+**; on this machine it was tested with Python **3.15.2** (`python` and `pythonw` are on the `PATH`).
 - Official driver installed at:
   `C:\Users\<user>\AppData\Local\Programs\Attack Shark Driver v4\`
-- Official app (processes that may be open): `Attack Shark Driver v4.exe`, `iot_manager_rs.exe`, `rhythm_service.exe`, `screen_capture_service.exe`, `keyboard_monitor_service.exe`.
+- Official app (processes that may be open, not needed by Harmony): `Attack Shark Driver v4.exe`, `iot_manager_rs.exe`, `rhythm_service.exe`, `screen_capture_service.exe`, `keyboard_monitor_service.exe`.
 
 ### Current keyboard state
 
@@ -104,7 +102,7 @@ Browser / Edge window --app
         ▼
 butler/server.py  ──►  DeviceManager (lock + reconnect)
         │        │
-        │        └──►  butler/iot_manager.py  ──►  gRPC-Web 127.0.0.1:6015  ──►  iot_manager (official driver)
+        │        └──►  butler/dynamics.py  ──►  butler/capture.py (GDI screen / WASAPI loopback)
         ▼
 butler/core.py  ──►  Keyboard (YC3123 protocol)
         │
@@ -112,19 +110,23 @@ butler/core.py  ──►  Keyboard (YC3123 protocol)
 butler/hidwin.py  ──►  HidD_SetFeature / HidD_GetFeature (ctypes)
         │
         ▼
-64-byte feature report (report ID 0)  ──►  keyboard
+64-byte feature report (report ID 0)  ──►  keyboard (USB cable or 2.4G dongle)
 ```
 
-There are no external dependencies. All HID access uses `ctypes` against `hid.dll` and `setupapi.dll`.
+Nothing else sits between Harmony and the keyboard: connection, configuration and the
+two dynamic effects all use the same HID handle.
+
+There are no external dependencies. All HID access uses `ctypes` against `hid.dll` and `setupapi.dll`; the screen and audio capture use `ctypes` against `gdi32`/`user32` and WASAPI over `ole32`.
 
 ### Main files
 
 | File | Role |
 | --- | --- |
 | `butler/hidwin.py` | HID enumeration, device path opening, `get_feature`/`set_feature`. |
-| `butler/core.py` | Protocol: commands, checksum, lights, screen, matrix, settings. |
+| `butler/core.py` | Protocol: commands, checksum, lights, screen, matrix, settings, dynamic frame encoders (`0x0D`/`0x0E`). |
 | `butler/server.py` | HTTP server, JSON API, static files, `open_ui()`. |
-| `butler/iot_manager.py` | gRPC-Web client for the official driver's local `iot_manager` service: session, device filter and dynamic effects (`Screen color`, `Music flow`). |
+| `butler/dynamics.py` | `Screen color` / `Music flow` frame streams (`0x0D` / `0x0E`), one effect at a time. |
+| `butler/capture.py` | Screen capture (GDI, 16×9 downsample) and audio capture (WASAPI loopback) + the 42-band spectrum. |
 | `web/index.html` | Structure of the cream-and-ink UI, in English. |
 | `web/style.css` | Single stylesheet: cream-and-ink palette, text animation, `0px` corners, responsive layout. |
 | `web/app.js` | UI logic, state, API calls. |
@@ -197,7 +199,10 @@ All routes are local and return JSON.
 | --- | --- | --- | --- |
 | GET | `/api/ping` | — | `{ok,app:"Harmony",pid}` (identifies the instance). |
 | GET | `/api/status` | — | Full keyboard state. |
-| GET | `/api/iot` | — | `iot_manager` diagnostics: `{available,active,error,services}` with `installed`, `manager` and each `worker` with its port and whether it is listening. |
+| GET | `/api/effects` | — | Dynamic effect state: `{enabled, available, mode, active, suspended, frames, fps, speed, level, bands/rgb}`. `mode`/`active` = `screen`, `music` or `null`. |
+| POST | `/api/effects` | `{level?, speed?}` | Music sensitivity (`level` 0.25–2.0, default 1.0) and response speed (0–4). Returns the same state; no HID traffic. |
+| GET | `/api/connection` | — | Connection settings: `{mode, route}` (`mode` = `auto`/`direct`, `route` = always `direct`). |
+| POST | `/api/connection` | `{mode}` | Switch between rescan and fail-fast, then reconnect; returns `{ok, mode, route, status}`. |
 | GET | `/api/meta` | — | Light modes, report rates, systems. |
 | GET | `/api/layout` | — | Generated physical layout. |
 | GET | `/api/keycodes` | — | Remap targets. |
@@ -205,7 +210,7 @@ All routes are local and return JSON.
 | GET | `/api/keys/backup` | — | JSON backup of profiles 0/1 and base/Fn layers. |
 | GET | `/api/macros?slot=0` | — | Reads a macro slot (`0x8B`). |
 | POST | `/api/macros` | `{slot,macro}` | Writes a macro (`0x0B`) and verifies. |
-| POST | `/api/light` | `{mode,brightness,speed,rgb,dazzle,option}` | Main light (brightness 0–4). If `mode` is `LightScreenColor` or `LightMusicFollow2`, it writes the effect and starts `iot_manager`. |
+| POST | `/api/light` | `{mode,brightness,speed,rgb,dazzle,option}` | Main light (brightness 0–4). If `mode` is `LightScreenColor` or `LightMusicFollow2`, it writes the effect and starts the frame stream. |
 | POST | `/api/side-light` | same | Side light. |
 | POST | `/api/settings` | `{profile?,reportRate?,debounce?,system?,sleep?}` | Settings. |
 | POST | `/api/keys` | `{profile,layer,index,hid?/group?/reset?}` | Remap/reset/disable. |
@@ -216,9 +221,8 @@ All routes are local and return JSON.
 | POST | `/api/reset` | `{}` | Factory reset. **Destructive.** |
 | POST | `/api/reconnect` | `{}` | Close and reopen the HID. |
 | POST | `/api/shutdown` | `{}` | Stops the server and closes Harmony. |
-| POST | `/api/iot/repair` | `{}` | Starts `iot_manager_rs.exe` if needed, restarts a stale one and starts the `common_hid`/`rhythm`/`screen_capture` *workers*; returns `{ok,iotManager}`. |
 
-`/api/status` includes an `iotManager` field with `{available, active, error, services}` that mirrors the bridge state (`active` = `screen` or `music`). There are no routes of its own for capture: on picking the right effect in `/api/light`, Harmony starts or stops `iot_manager` automatically and returns the same `iotManager` field. The UI shows this state in the **iot_manager** row of Overview and with the **Repair services** button.
+`/api/status` includes an `effects` field with the dynamic-effect state, and `POST /api/light` / `POST /api/side-light` return it too. There is no separate route for capture: picking the right effect starts or stops the stream automatically. The UI shows this state in the **Dynamic effects** row of Overview.
 
 Examples:
 
@@ -281,8 +285,11 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 - [ ] Validate the 60-frame GIF and the real firmware memory limit on hardware.
 - [x] `.exe` onedir executable, no console, with `web/` and `data/`, tested from another directory.
 - [x] Full UI tested in the browser (Edge/Chromium) with no console errors.
-- [ ] `Music flow` driven by `iot_manager` (audio), with Intersect (`0x24`) by default.
-- [ ] Validate the full `iot_manager` bridge on hardware (Screen color and Music flow) over cable and over the 2.4G dongle.
+- [x] `0x0D` / `0x0E` frame layouts decoded from a loopback capture of the official stack; encoders covered by tests.
+- [x] Native capture smoke-tested on this machine (screen mean, WASAPI loopback, 42-band spectrum, ~2.2 ms per frame).
+- [ ] `Music flow` with the stream on hardware (audio), with Intersect (`0x24`) by default.
+- [ ] `Screen color` on hardware, over cable and over the 2.4G dongle (including the `0xFE 0x08` / `0xFE 0x16` pokes).
+- [x] Direct HID connects over the 2.4G dongle with no service in the path (`find_keyboard()` → vendor `MI_02`).
 
 ---
 
@@ -290,7 +297,7 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 
 1. **Official app open:** Harmony can read/write with the official app open, but they share the same feature reports. Recommendation: close it before writing configuration. If there are odd errors, close the official app and press **Reconnect**.
 2. **Screen image:** during development a test image (a gradient with "BUTLER") was uploaded to the keyboard screen. If the user had an image of their own, it was lost; it can be uploaded again from the **Screen** tab.
-3. **Connection:** works over **cable** (`0x5056`, or `0x5002` on older firmware) and over the **2.4G dongle** (`0x5052`/`0x5006`); **Bluetooth** is not supported. `find_keyboard()` prefers the vendor *collection* (`usage page 0xFFFF`, usage `2`) and considers all those PIDs.
+3. **Connection:** always **direct HID**, over **cable** (`0x5056`, or `0x5002` on older firmware) and over the **2.4G dongle** (`0x5052`/`0x5006`); **Bluetooth** is not supported. `find_keyboard()` prefers the vendor *collection* (`usage page 0xFFFF`, usage `2`, interface `MI_02`) and considers all those PIDs. With `auto` the manager rescans for ~4 s before reporting "Keyboard not found over USB or the 2.4G dongle", which covers a dongle that enumerates a few seconds after launch; `direct` fails on the first pass. The UI also keeps polling `/api/status` while disconnected. No service, no device path and no instance id are involved: paths always come from `enumerate_hid()`.
 4. **Macros:** the `0x0B` protocol is identified but not implemented.
 5. **Per-key color:** implemented after this handoff; see the update at the top for the current evidence and limitations.
 6. **GIF:** implemented in the browser with `ImageDecoder`; each frame is composed, the common rectangle is computed and `N` frames are sent with a single `0xA5`. Current limit: 60 frames and 2 MB. Above 1.5 MB, the dialog allows uploading it in full (slower) or compressing it to 1.5 MB; above 60 frames, it allows compressing the whole animation or using the first 60. The 3-frame animation is verified on the physical screen.
@@ -300,7 +307,7 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 10. **Generated files:** do not hand-edit `web/layout_ak820.json`, `web/keycodes.json`, `data/*.json`. Regenerate them with `tools/`.
 11. **Screen playback:** `0x2F` chooses between keeping the page (`0`) and rotating pages every N seconds (`1`). If a GIF "goes back on its own" to a still image, it is the automatic rotation, not a GIF failure. Harmony pins the page after every upload unless you disable "Keep this page after upload".
 12. **Wheel:** it has two firmware modes: **screen control** (default) and **volume**. **Fn + press the wheel** toggles between them; in volume mode, turning lowers/raises and pressing mutes. The matrix mapping is correct in profiles 0/1 and layers 0/1 (slots 84, 90 and 91). In "keep page" mode, pressing the wheel changes page; Harmony does not intercept the physical wheel, it only shows and remaps its three functions.
-13. **Dynamic effects:** `Screen color` and `Music flow` are firmware slots that only animate with the official `iot_manager` sending `0x0F`; without it `Screen color` stays on a dim white and `Music flow` on static bars. Harmony does not capture screen or audio: it starts and stops the service (`butler/iot_manager.py`) when the effect is picked.
+13. **Dynamic effects:** `Screen color` and `Music flow` are firmware slots that only animate while frames are being streamed to the keyboard. Harmony streams them itself (`butler/dynamics.py`): `0x0D` with 42 audio bands from a WASAPI loopback of the default output, `0x0E` with the mean RGB of a 16×9 screen downsample. The `0x0F` 21×6 path is not used by the current firmware. Without a stream the slots stay on a dim white (`Screen color`) or static bars (`Music flow`), and the reason appears in the **Dynamic effects** row.
 14. **Fn LED:** the Fn key has a fixed factory red LED. It is the charging indicator (solid red while charging, blinks on low battery, turns off at 100 %); it is not RGB and is not controlled from Harmony or from the official driver.
 
 ---
@@ -341,16 +348,17 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 
 ### 9.5 2.4G dongle (implemented; validate on hardware)
 
-- Harmony opens the vendor *collection* of the 2.4G receiver (`0x5052`/`0x5006`, interface `MI_02`) and now implements the `0xF6`/`0xF7`/`0xFC` *handshake* that the official driver uses (`butler/core.py`, the `_dongle_*` layer):
-  - `0xF6, 10` selects the keyboard channel behind the dongle.
+- Harmony opens the vendor *collection* of the 2.4G receiver (`0x5052`/`0x5006`, interface `MI_02`) and implements the *handshake* captured from qmk.top (`butler/core.py`, the `_dongle_*` layer):
+  - `0xFE 0x40` readies/selects the keyboard channel behind the dongle (the current page does not use the older `0xF6`/`0xFC` for writes; `0xF6 0x0A` is the read-side arm, see below).
   - `0xF7` checks `canSend`/`canRead` before sending or reading.
-  - `0xFC` warns the read so the dongle releases the keyboard response.
 - Without that layer the reports reached the dongle but not the keyboard: writes were not verified and appeared to work, while `0x87`/`0x88` reads failed only over 2.4G (the origin of the `_read_after_write` in `server.py` when changing effect wirelessly). `Music flow`/`Screen color` did not react over 2.4G for the same reason.
-- The layer is enabled only when the PID is a dongle one and, if the `0xF7` does not respond (a dongle without this protocol), it falls back to the direct path. `dynamic_light` waits ~0.4 s before starting `iot_manager` over 2.4G, like the official driver (which waits 1–3 s).
-- `iot_manager` returns `ControlFeature` with `success=false` and "Failed to connect to Rhythm/ScreenCapture: transport error" when it cannot reach its *worker* (`rhythm_service.exe` on `:3839`, `screen_capture_service.exe` on `:3840`). The official driver ignores that value and always does `ControlDeviceLight`; Harmony used to abort. Now it does not abort either (it continues with the *attach*), but it **does show the message** in the state (`iotManager.error` and toast), because the *worker* may really be down. Quick diagnostic: the *workers* that iot_manager expects are `common_hid_rs` (`:3838`), `rhythm_service` (`:3839`), `screen_capture_service` (`:3840`), `system_info_hid_rs` (`:3850`) and `keyboard_monitor_service` (`:3834`).
+- The layer is enabled only when the PID is a dongle one and, if the `0xF7` does not respond (a dongle without this protocol), it falls back to the direct path.
+- **Reads over the receiver work, and need two extra reports.** Decoded from the loopback capture of the official stack (`hid.HidService`, `PID_5052`): after opening the dongle, send `0xF6 0x0A` once (without it `canRead` stays `0` forever), then for every read send the command, poll `0xF7`, and once it reports a queued report send **`0xFC`** and read the reply. Without `0xFC` the receiver keeps answering with its own status frame (`00 53 00 00 01 …`), which is why reads looked impossible. Implemented as `_dongle_probe` / `_read_reply` in `butler/core.py`.
+- **Bulk reads are cable-only.** `0x8C` (colour map), `0x8A` (key matrix) and `0x8B` (macro pages) are never requested over the receiver in the official stack either; the dongle answers them with its status frame. `Keyboard.get_key_colors/get_matrix/get_macro` detect that and raise a message telling the user to connect the cable. `0x80` (RF version) is likewise unanswered; `0xAD` (OLED/flash) is answered (zeros while the keyboard sleeps, values once it wakes).
+- **Timing captured from qmk.top:** after writing the LED mode it waited **~3 s** before attaching its dynamic feature. That delay was an artefact of `iot_manager`; Harmony streams the frames itself and starts immediately.
 - The light read can fail over 2.4G or in a sync slot; `_read_or_describe` (`server.py`) no longer aborts an applied write and returns the values that were sent (the official driver does not verify either). The strip side (`_set_side_light`) no longer re-reads when the mode is dynamic, just like the main light.
-- **Service auto-start (without qmk.top or the official app):** on startup, if `iot_manager` is installed and not running, Harmony launches it (its Start-menu entry is exactly `iot_manager_rs.exe` with *workdir* `C:\Program Files\iot_manager`). On picking a dynamic effect, Harmony makes sure the needed *worker* is listening. If it is not, it starts it with the official `ControlService(service, start=true)` RPC (`iot_manager.ServiceType`: `RHYTHM=0`:3839, `SCREEN_CAPTURE=1`:3840, `SYSTEM_INFO=2`:3850, `KEYBOARD_MONITOR=3`:3834, `COMMON_HID=4`:3838). If the *worker* still does not come up, `iot_manager` is stale: `restart_manager()` kills `iot_manager_rs.exe` and its *workers* with `taskkill` and relaunches it once. The watcher (`_watch`) checks every few seconds while the effect is active and restarts the *worker* if it went down. It never starts a *worker* whose port is already listening, so processes are not duplicated.
-- Diagnostic visible in the app (needed in the `.exe`, without a console): Overview shows the **iot_manager** row (`ready`/`running · music`/`starting… (worker)`/`driver not installed`/error) and the **Repair services** button (`POST /api/iot/repair`). The `iot_manager` error is shown with a *toast*. On startup the console lists what is missing; `GET /api/iot` and `status.iotManager.services` give the same detail. `port_open` caches the probe for ~2 s so as not to penalize `/api/status`.
+- Diagnostic visible in the app (needed in the `.exe`, without a console): Overview shows the **Dynamic effects** row (`ready`/`screen · streaming · 12.0 fps`/`music · paused`/error) and the reason with a *toast* when a capture source cannot be opened. `GET /api/effects` and `status.effects` give the same detail.
+- **No service route any more:** the IOT connection (`hid.HidService` / `common_hid_rs` on `:3838`) and the `iot_manager` bridge were removed together with `butler/hid_service.py` and `butler/iot_manager.py`. `Keyboard` opens the device directly, so the same protocol runs over cable and dongle with no service in the path.
 - Verify on hardware that lights, screen, remapping and `Music flow`/`Screen color` respond the same over the dongle as over cable; note latency or PID differences.
 
 ### 9.6 UX improvements (medium impact, low risk)
@@ -371,12 +379,13 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 - Manual hardware tests: lights, remapping, image, clock, report rate.
 - To avoid writing to the keyboard during tests, use a `Keyboard` mock or a `--dry-run` flag (not implemented).
 
-### 9.8 Dynamic effects / `iot_manager` (implemented; validate on hardware)
+### 9.8 Dynamic effects (native; validate on hardware)
 
-- `butler/iot_manager.py` starts and stops the right feature (`SCREEN_LIGHT`/`MUSIC_RHYTHM`) of the official driver's local service; there is no audio or screen capture in Harmony.
-- Validate on hardware and over the dongle: `Screen color` (desktop mirror) and `Music flow` (audio) activate when the effect is picked and stop when switching to another.
+- `butler/dynamics.py` + `butler/capture.py` stream `0x0D`/`0x0E` themselves; there is no fallback service.
+- Validate on hardware and over the dongle: `Screen color` (screen mean) and `Music flow` (audio) animate when the effect is picked and stop when switching to another.
+- Check the channel pokes over the dongle (`0xFE 0x08` before `0x0E`, `0xFE 0x16` before `0x0D`) and that the cable path sends the frames bare.
 - Check the pause and resume of the stream when brightness, speed, color or side light is written.
-- Without `iot_manager`, confirm that the UI shows "Not connected" and that the firmware stays on a dim white (`Screen color`) or on static bars (`Music flow`).
+- With a capture source unavailable, confirm that the UI reports it and that the firmware stays on a dim white (`Screen color`) or on static bars (`Music flow`).
 - The Fn key cannot be turned off: it is a charging LED, not RGB.
 
 ### 9.9 Screen and knob
@@ -395,8 +404,8 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
   - For commands that do not expect a response (clock, playback mode, image writes), use `expect=None, retries=0` and a small `delay`.
 - `Keyboard.send_image` expects `data` of exact length `(right-left)*(bottom-top)*2`.
 - `set_key_group` takes 4 bytes; `set_key_simple` packs HID > 0xFF into 4 big-endian bytes.
-- The `0x0F` path (21×6 frames) is not implemented in `Keyboard`: the frames are produced by the official driver's `iot_manager`. The format is documented in `docs/PROTOCOL.md` §4.13.
-- `IotManager.start(mode)` / `IotManager.stop()` (`butler/iot_manager.py`): opens the `StartClientMonitoring` stream, registers `AddDeviceFilter`, starts/stops `ControlFeature` and assigns `ControlDeviceLight`. The `dynamic_light` wrapper in `server.py` pauses it during HID writes and resumes it afterwards.
+- The `0x0D` / `0x0E` frame layout is implemented in `Keyboard`: `send_effect_frame(payload, channel)` pokes the 2.4G channel (`0xFE 0x16` for music, `0xFE 0x08` for screen) and writes the raw report. The frames themselves are built by `encode_music_flow()` / `encode_screen_color()` in `core.py` and streamed by `butler/dynamics.py`. Documented in `docs/PROTOCOL.md` §4.13.
+- `EffectsEngine.start(mode)` / `stop()` / `suspend()` (`butler/dynamics.py`): captures the screen or the audio and writes frames. `dynamic_light` in `server.py` pauses the active engine during HID writes and resumes it afterwards.
 - `Keyboard.send_images(frames, left, top, right, bottom, delay)` sends a single `0xA5` with `frameNum=N` and then `N` `0x25` sequences; `send_image` is the `N=1` case. The `delay` is in milliseconds (the UI clamps it to 20–255).
 - `Keyboard.set_screen_playback(auto_cycle, seconds)` uses `0x2F`: `0` keeps the page and `1` rotates pages every N seconds. `_screen_image` calls it with `false` when `pin` is not disabled.
 - The UI applies lighting automatically: `bindLightForm()` stores one applier per prefix (`main`/`side`) in `lightAppliers`; the sliders wait for `change`, the effect and *dazzle* write instantly and the color picker uses a 320 ms debounce. There is a toast only on error.

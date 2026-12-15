@@ -94,7 +94,9 @@ The **Status** column shows whether Harmony uses it and whether we verified it a
 | `0x0A` | Key matrix | Bit7 | Verified |
 | `0x0B` | Macro | Bit7 | Inferred |
 | `0x0C` | User image (per-key) | Bit7 | Write and read-back verified on hardware for one key |
-| `0x0F` | 21×6 sync frame | Bit7 | Verified; produced by `iot_manager` (§4.13) |
+| `0x0D` | Music flow frame (42 audio bands) | Bit7 / raw | Decoded from the official stack; streamed ~30×/s (§4.13) |
+| `0x0E` | Screen colour frame (one RGB) | Bit7 / raw | Decoded from the official stack; streamed ~12×/s (§4.13) |
+| `0x0F` | Dynamic stream enable flag (old 21×6 sync frame) | Bit7 | Firmware returns `1` while a sync slot animates |
 | `0x10` | FN layer | Bit7 | Inferred |
 | `0x11` | Sleep timings | Bit7 | Verified |
 | `0x12` | User GIF | Bit7 | Inferred |
@@ -171,9 +173,9 @@ resp[4] = option<<4 | extra
 resp[5..7] = r, g, b
 ```
 
-For the music modes, the lower nibble `0` means Dazzle active and `4` means disabled; it also applies to the side light. These modes are firmware effects, but they **need a `0x0F` stream** to animate (see section 4.13).
+For the music modes, the lower nibble `0` means Dazzle active and `4` means disabled; it also applies to the side light. These modes are firmware effects, but the sync slots **need a frame stream** to animate (see section 4.13).
 
-The user confirmed that "Music Follow" works with the official driver. The driver's sync path generates a 21×6-pixel RGB matrix (`sendSyncColor`, `0x0F`); in Harmony those frames are produced by the local `iot_manager` service (section 4.13). The USB compatibility indicator (`0x8F`, byte 11) was read as `1` on this device.
+The user confirmed that "Music Follow" works with the official driver. The driver's sync path animates the two slots from a 42-band audio spectrum (`0x0D`) and the screen's average colour (`0x0E`); in Harmony both streams are produced locally (section 4.13). The USB compatibility indicator (`0x8F`, byte 11) was read as `1` on this device.
 
 ### 4.5 Side light
 
@@ -323,9 +325,110 @@ Read: six requests `[0x8C, 0, 0xFF, chunk]`, `chunk` from 0 to 5. Each response 
 
 Write: the official driver sends seven packets `[0x0C, 0, 0xFF, chunk, length, last, 0, checksum, data...]`: six of 56 bytes and the last of 42, 378 bytes in total. The editor keeps the unmodified bytes, compares the original read with the current one and validates the read after the write before enabling `LightUserPicture`. A change to Esc and its read-back were verified on hardware, including persistence across an effect change; the map and the initial effect were restored and verified. After disconnecting and reconnecting the USB cable, the 384 bytes and the light mode were preserved. This does not prove persistence after a full power-off, since the keyboard may still be powered by battery. The other six bytes read are not written.
 
-### 4.13 Dynamic effects: gRPC-Web bridge with `iot_manager` (0x0F)
+### 4.13 Dynamic effects: Music flow (`0x0D`) and Screen color (`0x0E`)
 
-The sync slots **Screen color** (`LightScreenColor`) and **Music flow** (`LightMusicFollow2`) are animated with the `0x0F` path (21×6 RGB frames), but **the frames are no longer produced by Harmony**: they are produced by the official driver's local `iot_manager` service (the one that captures the screen or the system audio). `butler/iot_manager.py` talks to that service over gRPC-Web using only the standard library; Harmony captures neither pixels nor audio.
+The sync slots **Music flow** (`LightMusicFollow2`/`LightMusicFollow3`) and **Screen color**
+(`LightScreenColor`) are animated by streaming 64-byte feature reports to the keyboard. This was
+decoded from a loopback capture of the whole official stack (the `qmk.top` page, `iot_manager` and
+its worker services); the earlier "21×6 RGB frame on `0x0F`" model was wrong for this firmware.
+
+Harmony produces both streams itself (`butler/dynamics.py` + `butler/capture.py`). The official
+services were only used to *decode* the protocol; they are no longer part of the app.
+
+#### Music flow — `0x0D`
+
+The payload is **42 audio band levels**, each quantised to `0..6` (a 7-step scale), rewritten about
+30 times a second. There are two on-the-wire layouts, and the official stack switches between them
+depending on the transport:
+
+Over the **cable** (`0x0D` is a Bit7 command, so the checksum sits at wire byte 8):
+
+```
+00 0D 00 00 00 00 00 00 F2 L0 L1 .. L41 00 .. 00
+                              \_ 42 levels, one per byte _/
+```
+
+Behind the **2.4G dongle** the same 42 levels are packed two per byte (4 bits each) and the report
+is sent **raw** (no checksum), exactly like the `0xFE` control reports:
+
+```
+00 0D B0 B1 .. B20 00 .. 00          Bk = L(2k) << 4 | L(2k+1)
+```
+
+Captured examples (verbatim):
+
+```
+# cable, t=0.010 s   (levels 0..6 + checksum F2)
+00 0d 00 00 00 00 00 00 f2 01 06 06 06 06 06 06 06 06 06 06 03 01 02 03 05 06 06
+06 06 04 04 01 01 00 00 01 02 03 02 02 00 00 00 00 00 00 00 00 00 03 05 00 00 00
+00 00 00 00 00 00 00 00 00 00
+
+# 2.4G dongle, t=200.018 s   (21 packed bytes; 0x43 = levels 4 and 3)
+00 0d 43 65 66 66 46 55 43 66 56 55 45 11 33 32 12 13 01 00 00 20 65 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00
+```
+
+Evidence: over the cable the only payload values that ever occur are `00..06` plus the checksum
+`F2` at byte 8, byte 8 is `F2` in 3942/3942 captured frames, and the highest non-zero index is 50
+(so the live data is bytes 9..50 = 42 levels). Over the dongle the values are `00..66` dominated by
+nibble pairs (`0x66`, `0x44`, `0x55`, `0x33`, `0x43`), and the highest non-zero index is 22 in the
+busy frames (21 data bytes = 42 nibbles); frames captured during silence peak at index 1.
+
+The 42 levels come from a spectrum analysis of the default audio output: the official
+`rhythm_analysis.RhythmAnalysisService/StreamData` streams 42 little-endian `float32` values per
+message at ~100 Hz, which the writer downsamples to ~30 Hz and quantises onto the 0..6 scale.
+Harmony computes the same 42 log-spaced bands from a WASAPI loopback capture of the default render
+endpoint (`butler/capture.py::AudioLoopback` + `Spectrum`), normalised against a slowly decaying peak.
+
+#### Screen color — `0x0E`
+
+One RGB triple, rewritten about 12 times a second (the value changes ~3×/s):
+
+```
+00 0E R G B 00 .. 00
+```
+
+The triple is **the integer mean of a 16×9 downsample of the screen** — the same image the official
+`screen.ScreenService/StreamScreenThumbnails` sends (576 bytes = 144 RGBA pixels, `alpha` always
+`255`, at ~24 fps). Comparing each captured `0x0E` frame with the mean of the thumbnail that preceded
+it gives distance 0 for 25 of the 27 value changes, e.g. `0x0E = 95 1C 20` ↔ thumbnail mean
+`(149, 28, 32)`. Only the dongle layout was captured; the cable layout mirrors the `0x0D` one and
+places the triple after the checksum.
+
+The order on the wire is **R, G, B**. That matters on the capture side: `GetDIBits` with a 32-bit
+`BI_RGB` bitmap returns **BGRA**, so a host that reads the first three bytes in order sends
+`B G R` and the keyboard shows red for blue. `butler/capture.py::_mean_rgb` takes the third byte as
+red for that reason (verified on hardware after the first build showed swapped colours).
+
+#### 2.4G channel pokes
+
+Over the dongle **every streamed frame is preceded by a channel poke** (an all-zero `0xFE xx`
+report, sent immediately before and with no `0xF7` poll, which keeps the ~30 Hz cadence):
+
+| poke | precedes |
+| --- | --- |
+| `0xFE 0x40` | keyboard-report channel (the general handshake, §5) |
+| `0xFE 0x16` | `0x0D` (Music flow) |
+| `0xFE 0x08` | `0x0E` (Screen color) |
+
+The pokes appear only after the writer re-detects the device: for the first 120 s of the capture the
+same `0x0D` frames went out over the cable with no poke at all, then a re-detection (`0x8F` + `0x87`
+reads) happened and every frame from t≈140 s onward was poked. Over the cable the reports go out bare.
+
+#### `0x0F` is not the frame stream
+
+On this firmware `0x0F` never appears as a write. It is only *read back* — 32-byte responses
+`05 0F 01 …` and `05 0F 00 …` — at exactly the boundaries of the screen-colour phase, which looks
+like an "a dynamic stream is active" flag. The `[0x0F, 1, chunk, 56, last, 0, 0, checksum, data…]`
+21×6 RGB table belongs to older builds/other models.
+
+#### Reference: the `iot_manager` gRPC-Web bridge (removed)
+
+Harmony used to delegate the two effects to the official driver's local `iot_manager` service. That
+code (`butler/iot_manager.py`, `butler/hid_service.py`) has been **removed**: the effects are now
+captured and streamed natively. The bridge description is kept because it is how the `0x0D`/`0x0E`
+layouts were decoded, and because it documents the official stack for future work.
 
 **Endpoint and transport**
 
@@ -379,29 +482,66 @@ When stopping (e.g. on picking another effect or on closing):
 3. `ControlDeviceLight(devicePath, OTHER)` for each device.
 4. Close the `StartClientMonitoring` stream (releases the session).
 
-In Harmony the HID write of the effect and the start of the stream go together: picking **Screen color** or **Music flow** writes the effect and starts the feature; picking any other effect stops it. Before writing configuration over HID (brightness, speed, color, side light) Harmony pauses the stream with `stop` and resumes it with `start` when done, so the frames do not interfere with the write. If `iot_manager` is unavailable or does not grant a session, the firmware effect stays idle (`Screen color` shows a dim white frame; `Music flow`, static bars) and the UI reports it in the **Dynamic effects** card.
+In Harmony the HID write of the effect and the start of the stream go together: picking **Screen
+color** or **Music flow** writes the effect and starts the feature; picking any other effect stops
+it. Before writing configuration over HID (brightness, speed, color, side light) Harmony pauses the
+stream with `stop` and resumes it with `start` when done, so the frames do not interfere with the
+write. If neither engine is available the firmware effect stays idle (`Screen color` shows a dim
+white frame; `Music flow`, static bars) and the UI reports it in the **Dynamic effects** card.
 
-The frames are still 21 columns × 6 rows × 3 RGB bytes = 378 bytes, in 7 `0x0F` packets of up to 56 bytes (the same format as the `0x0F` table: `[0x0F, 1, chunk, 56, last, 0, 0, checksum, data...]`), but now they are emitted by `iot_manager`, not Harmony.
+Captured 6015 methods, for reference: `GetVersion` (reported `0.1.13` / build `4b10722` / `Web`),
+`AddDeviceFilter`, `ControlFeature`, `ControlDeviceLight`, `ControlDeviceLoopCheckStatus`,
+`GetItemFromDb`, `GetAllKeysFromDb`, `GetAllValuesFromDb`, `KillProcessOnPort`. The
+`system_info_hid_rs` (`:3850`) and `keyboard_monitor_service` (`:3834`) workers were never contacted
+in the capture; the rhythm (`:3839`) and screen (`:3840`) workers are `tonic/0.14.2` h2c gRPC
+servers, not gRPC-Web.
 
 - Support: the official driver checks `0x8F`, `byte[11] == 1`; on this keyboard it read `1`.
-- The **Fn** key has a red charge indicator LED (solid red while charging, blinking on low battery, off at 100 %). It is not part of the RGB and is not controlled with `0x0F` or `0x0C`.
+- The **Fn** key has a red charge indicator LED (solid red while charging, blinking on low battery, off at 100 %). It is not part of the RGB and is not controlled with `0x0D`, `0x0E` or `0x0C`.
 
 ## 5. Differences from the official driver
 
 - The official driver uses WebHID; Harmony uses `HidD_*` with `ctypes`. The result is the same *feature report*.
 - The official driver does `vendorSleep(100)` after most writes; Harmony uses 120 ms.
 - The official driver can open the device in exclusive mode via HidSharp for some models; for the X820 Ultra over WebHID it is not exclusive. Even so, closing the official app is recommended.
-- The official driver supports 2.4G with an extra layer on top of the dongle. Harmony **does** implement that layer now (see just below): the official driver does not send reports to the dongle directly; instead, for every command in `CONNECT === "24g"` it selects the keyboard channel, waits for the dongle to be ready and, before reading, warns it so it releases the response.
+- The official driver supports 2.4G with an extra layer on top of the dongle. Harmony **does** implement that layer now (see just below). Captured on the wire from qmk.top (IOT mode): before every keyboard report it readies the channel with `0xFE 0x40` and polls `0xF7`, then sends the report.
 
-#### 2.4G dongle layer (`0xF6`/`0xF7`/`0xFC`)
+#### 2.4G dongle layer (`0xFE 0x40` + `0xF7`)
 
 On the vendor *collection* of the receiver (`0x5052`/`0x5006`) the keyboard is a separate channel. Before every keyboard report this *handshake* is sent (raw reports, without the YC checksum):
 
-- `0xF6` + channel: selects the device behind the dongle (`10` = keyboard, `5` = mouse).
-- `0xF7`: status query; the response is `[canRead, keyboardBattery, mouseBattery, keyboardOnline, mouseOnline, canSend, …]`. `canSend == 1` is expected before sending and `canRead == 1` before reading (up to 5 attempts).
-- `0xFC`: warning before a read; the dongle then delivers the keyboard response it had in the buffer.
+- `0xFE 0x40`: readies/selects the keyboard channel behind the dongle.
+- `0xF7`: status query; the response is `[canRead, battery, …, canSend, …]` (the first byte is `canRead`, byte 1 is the keyboard battery %). `canSend == 1` is expected before sending and `canRead == 1` before reading (up to 5 attempts).
+- `0xF6 0x0A`: **read-side arm**, sent once after opening. Without it `canRead` never becomes 1 and no keyboard reply is ever queued.
+- `0xFC`: **fetch** the queued keyboard report. Decoded from the official stack: read = command → poll `0xF7` → when `canRead == 1`, send `0xFC`, then `HidD_GetFeature` returns the reply. Without `0xFC` the receiver keeps returning its own status frame.
 
-Without this *handshake* the reports reach the dongle but not the keyboard: writes appeared to work (they are not verified) while `0x87`/`0x88` reads failed only over 2.4G. Harmony detects the dongle by PID and, if the `0xF7` does not respond, falls back to the direct path (dongles without this protocol). The vendor *collection* is interface `MI_02`, the same as in the official driver.
+Bulk reads (`0x8A` matrix, `0x8B` macros, `0x8C` colour map) are **not** served over the receiver: the official stack never requests them there, and the dongle answers with the status frame. `0x80` (RF version) is also unanswered; `0xAD` (OLED/flash) is answered.
+
+The streamed sync frames use their own channel and skip the `0xF7` poll: `0xFE 0x16` before every
+`0x0D` and `0xFE 0x08` before every `0x0E` (§4.13). Harmony sends those two directly, without the
+readiness handshake, which keeps the ~30 Hz cadence affordable.
+
+Without this *handshake* the reports reach the dongle but not the keyboard: writes appeared to work (they are not verified) while `0x87`/`0x88` reads failed only over 2.4G. The vendor *collection* is interface `MI_02`, the same as in the official driver.
+
+#### Per-key colour map order
+
+The 384-byte colour map is **one matrix column (6 slots) ahead for the top row**: colour slot 18
+lights the key reported at slot 12 (F2) and slot 78 lights F12, while the rest of the board maps 1:1.
+Measured on hardware by painting single slots. Harmony translates layout slots to colour positions in
+`butler/server.py` (`_colour_slot` / `_colour_map`) for both the read and the write, and verifies the
+read-back in layout order. Esc and the knob were not measured.
+
+The official page is also the reference for **timing**: it wrote the LED mode, waited ~3 s and then attached its own feature. That delay belonged to `iot_manager`; Harmony streams the frames itself and starts after a short 250 ms settle.
+
+#### Official HID service (`hid.HidService`, `common_hid_rs` on `:3838`)
+
+qmk.top in IOT mode does not use WebHID; it sends feature reports through this local service, which owns the device and its dongle framing. Extracted from the bundle:
+
+- `StartDeviceMonitoring` (server stream) with `StartDeviceMonitoringRequest { filters: DeviceFilter[] }`; `DeviceFilter { vendor_id, product_id, usage_page, usage, interface_number }`. The first message is `ClientInfo { client_id, session_id }`, then `DeviceEventList { events: DeviceEvent[] }` with `DeviceEvent { event_type (UNKNOWN/CONNECT/DISCONNECT/LOCKED/UNLOCKED), device: HidDevice }` and `HidDevice { path, vendor_id, product_id, product_string, manufacturer_string, interface_number, usage_page, usage, release_number, report_infos }`.
+- `SendFeatureReport` / `GetFeatureReport`: `FeatureReportRequest { path, data, exclusive, session_id }`; the get reply is `FeatureReportResponse { data }`. `data` is `report id 0` followed by the 64-byte report.
+- Also `GetVersion`, `LockDevice`, `UnlockDevice`, `KillProcessOnPort`, `Shutdown`.
+
+The monitoring session must stay open. Harmony does not use this service any more: the client was removed together with the IOT connection route.
 
 ## 6. Unknowns
 
@@ -411,7 +551,11 @@ Without this *handshake* the reports reach the dongle but not the keyboard: writ
 - Firmware update commands (`0xAC` and the boot flow).
 - Bluetooth behavior (the 2.4G dongle already works through the vendor *collection*).
 - Meaning of some bytes of `0x09` (RTStab, WASD swap, FN index) beyond what the driver shows.
-- Exact relationship between the "Music Follow" mode of the official interface and the firmware's `Music flow`: the official driver treats them as *dynamic* and activates `iot_manager` (`MUSIC_RHYTHM`/`SCREEN_LIGHT`), which is the path Harmony uses; the option nibble picks the pattern (Upright/Separate/Intersect).
+- Exact relationship between the "Music Follow" mode of the official interface and the firmware's `Music flow`: the official driver treats them as *dynamic*; the option nibble picks the pattern (Upright/Separate/Intersect). The 42-band encoding itself is decoded (§4.13).
+- The **float → level (0..6) curve** used by the official stack: the band levels are captured, but the exact quantiser is not fitted yet. Harmony uses a normalised log-band spectrum with an attack/release envelope plus the **Music level** gain control.
+- Whether the colour-map row offset also applies to Esc and the knob: the rest of the board and the top row (F1–F12, Delete) were measured on hardware.
+- The **cable** layout of `0x0E` is inferred from the `0x0D` one; only the 2.4G layout could be captured.
+- Whether `0x0F` is a real "dynamic stream active" flag or something else; only `05 0F 01`/`05 0F 00` read-backs were seen.
 
 Any change in the firmware can alter these commands. If something stops working, the first thing is to test the official driver and compare the version.
 
@@ -424,7 +568,7 @@ Any change in the firmware can alter these commands. If something stops working,
 - Clock sync and change of the page playback mode (`0x2F`).
 - Change of report rate 4000 → 1000 → 4000.
 - Change of profile 0 → 1 → 0.
-- `0x0F` 21×6 path verified on hardware (the keyboard reacts to the frames); in Harmony it is produced by the `iot_manager` service, not by the app.
+- `0x0D` / `0x0E` frame layouts decoded from a loopback capture of the official stack (§4.13); the two effects are now streamed by Harmony itself. Hardware confirmation of the native stream is still pending.
 - Check in the official driver bundle: no effect declares `maxValue: 5`; they are all clamped to 4 (hence the UI brightness limit).
 
 Everything was done on the physical keyboard connected over USB, with the official app open (no conflicts were observed in the tests, but closing it is recommended).
