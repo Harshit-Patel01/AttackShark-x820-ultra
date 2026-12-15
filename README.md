@@ -43,7 +43,7 @@ Harmony is a lightweight, local alternative to the official driver for the **Att
 | --- | --- |
 | **Overview** | Model, firmware, active profile, polling rate, debounce, main/side lighting, HID path and the connection mode. |
 | **Lighting** | All firmware effects, brightness (0–4), speed, color, *dazzle* and variant/direction. Every change is written to the keyboard immediately. |
-| **Dynamic effects** | Screen color and Music flow, animated by Harmony itself: it captures the screen and the system audio and streams the frames to the keyboard. No service in between. |
+| **Dynamic effects** | Screen color and Music flow, animated by Harmony itself: it captures the screen and the system audio and streams the frames to the keyboard. No service in between, and the effect you left on resumes when Harmony starts again. |
 | **Per-key color** | Editor over the real 80-key layout; Harmony reads the current map, verifies the write and enables the custom colour mode. |
 | **Screen** | 128×128 images and GIFs, fit/rotation, 60 frames, shared bounding box, clock and page playback mode. |
 | **Keys** | Remap a key, combo or macro per profile/layer, capture a physical key and protect the Fn key. |
@@ -57,6 +57,8 @@ Harmony is a lightweight, local alternative to the official driver for the **Att
 > **Screen color** mirrors the display: Harmony averages what is on screen and shows that colour on the keyboard.
 >
 > Both streams are Harmony's own and go straight to the keyboard over HID: there is no service in between, so the official driver does not need to be installed or running.
+>
+> The keyboard keeps the effect selected, so Harmony picks it up again on the next start (even when it starts without a browser window) and the bars or the colour start moving without clicking anything.
 
 ## Screenshots
 
@@ -116,7 +118,7 @@ Harmony.bat                 # with console
 Harmony (sin consola).vbs   # background
 ```
 
-The UI is available at `http://127.0.0.1:8737/`. If the port is busy, the next instance uses the next free port.
+The UI is available at `http://127.0.0.1:8737/`. Starting Harmony again while it is running only reopens the window: the instance that is already animating the effects is left alone. Use **Quit Harmony** in the app (or `--replace` on the command line) to restart it.
 
 ### Build the `.exe`
 

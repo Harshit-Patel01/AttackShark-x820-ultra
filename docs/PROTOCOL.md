@@ -486,8 +486,11 @@ In Harmony the HID write of the effect and the start of the stream go together: 
 color** or **Music flow** writes the effect and starts the feature; picking any other effect stops
 it. Before writing configuration over HID (brightness, speed, color, side light) Harmony pauses the
 stream with `stop` and resumes it with `start` when done, so the frames do not interfere with the
-write. If neither engine is available the firmware effect stays idle (`Screen color` shows a dim
-white frame; `Music flow`, static bars) and the UI reports it in the **Dynamic effects** card.
+write. The keyboard keeps the sync slot selected across a restart, so Harmony adopts it again from
+the first status read (`light.mode` / `sideLight.mode` → `0x0D` or `0x0E` stream, Speed taken from
+the read configuration) instead of waiting for the effect to be picked again. If neither engine is
+available the firmware effect stays idle (`Screen color` shows a dim white frame; `Music flow`,
+static bars) and the UI reports it in the **Dynamic effects** card.
 
 Captured 6015 methods, for reference: `GetVersion` (reported `0.1.13` / build `4b10722` / `Web`),
 `AddDeviceFilter`, `ControlFeature`, `ControlDeviceLight`, `ControlDeviceLoopCheckStatus`,
