@@ -27,7 +27,7 @@ Harmony is a lightweight, local alternative to the official driver for the **Att
 ## Download
 
 <p align="center">
-  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/download/v1.2.1/Harmony-v1.2.1.zip"><img alt="Download Harmony" src="https://img.shields.io/badge/Download-Harmony%20for%20Windows-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/download/latest/Harmony-v1.2.1.zip"><img alt="Download Harmony" src="https://img.shields.io/badge/Download-Harmony%20for%20Windows-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
 - Download `Harmony-v1.2.1.zip` from [Releases](https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest).
