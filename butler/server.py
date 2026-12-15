@@ -244,6 +244,10 @@ class DeviceManager:
             return {"connected": False, "error": str(exc), "route": self.route}
         status["route"] = self.route
         self.last_status = status
+        # A restart (or a replug) must not leave a sync effect frozen: the
+        # keyboard keeps "Music flow" / "Screen color" selected, but the frame
+        # stream lives in Harmony, so adopt it again without a click.
+        _adopt_dynamic_effect(status)
         return status
 
 
@@ -319,6 +323,72 @@ class dynamic_light:
 
 def dynamic_mode_for(mode: str) -> str | None:
     return DYNAMIC_MODES.get(mode)
+
+
+# A dynamic effect survives a Harmony restart: the keyboard keeps the slot
+# selected, but the frames were streamed by the previous process, so the keys
+# sit on a frozen frame until the effect is picked again. Adoption is retried,
+# but not on every status read (opening the audio loopback is not free).
+ADOPT_RETRY_SECONDS = 30.0
+_adopt_retry_at: dict[str, float] = {}
+
+
+def _adopt_dynamic_effect(status: dict | None) -> str | None:
+    """Resume Screen color / Music flow when the keyboard still has it on.
+
+    Returns the mode that was started, or ``None`` when there was nothing to
+    adopt. The speed comes from the keyboard itself; the sensitivity stays at
+    the engine's value and is re-applied by the UI when it opens.
+    """
+    if not isinstance(status, dict) or not status.get("connected"):
+        return None
+    if EFFECTS.active:
+        return None
+    mode = None
+    speed = 2
+    for section_name in ("light", "sideLight"):
+        section = status.get(section_name)
+        if not isinstance(section, dict):
+            continue
+        found = dynamic_mode_for(section.get("mode", ""))
+        if found:
+            mode = found
+            try:
+                speed = int(section.get("speed", speed))
+            except (TypeError, ValueError):
+                pass
+            break
+    if mode is None:
+        return None
+    now = time.monotonic()
+    if _adopt_retry_at.get(mode, 0.0) > now:
+        return None
+    # Starting the stream while a read is in flight would interleave frames
+    # with the report, so it happens under the same lock as DeviceManager.call.
+    with DEV.lock:
+        if EFFECTS.active:
+            return None
+        EFFECTS.set_speed(speed)
+        keyboard = getattr(DEV, "kb", None)
+        try:
+            EFFECTS.start(mode, getattr(keyboard, "info", None))
+        except EffectsUnavailable as exc:
+            _adopt_retry_at[mode] = now + ADOPT_RETRY_SECONDS
+            _log_effects_error(exc)
+            return None
+    _adopt_retry_at.pop(mode, None)
+    if sys.stderr is not None:
+        sys.stderr.write(f"[effects] resumed {mode} from the keyboard state\n")
+        sys.stderr.flush()
+    return mode
+
+
+def _warm_up() -> None:
+    """Read the keyboard once after launch so a saved effect starts again."""
+    try:
+        DEV.status()
+    except Exception:  # noqa: BLE001 - no keyboard yet; the UI keeps retrying
+        pass
 
 
 def _light_from_body(mode: str, body: dict, rgb: int) -> dict:
@@ -1042,6 +1112,9 @@ def main(argv=None):
         print(f"Harmony listening on {url}")
         print("[effects] Screen color and Music flow are captured and streamed by "
               "Harmony itself; it talks to the keyboard over USB HID only.")
+    # Bring back whatever sync effect the keyboard still has selected, even
+    # with --no-browser: the frame stream belongs to this process.
+    threading.Thread(target=_warm_up, name="harmony-warmup", daemon=True).start()
     if not args.no_browser:
         threading.Timer(0.6, lambda: open_ui(url)).start()
     try:

@@ -9,6 +9,7 @@ import math
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from butler import core
@@ -683,6 +684,109 @@ class DynamicLightContextTests(unittest.TestCase):
             with dynamic_light():
                 pass
         self.assertIsNone(engine.active)
+
+
+class AutoResumeTests(unittest.TestCase):
+    """A restart must bring the frame stream back without a click."""
+
+    def setUp(self):
+        from butler import server
+        server._adopt_retry_at.clear()
+        self.addCleanup(server._adopt_retry_at.clear)
+
+    def _engine(self, started, active=None, exc=None):
+        class FakeEngine:
+            def __init__(self):
+                self.active = active
+                self.speed = 2
+
+            def set_speed(self, speed):
+                self.speed = speed
+
+            def start(self, mode, info=None):
+                if exc is not None:
+                    raise exc
+                started.append((mode, self.speed))
+                self.active = mode
+
+        return FakeEngine()
+
+    def test_music_flow_is_resumed_from_the_keyboard_state(self):
+        from butler import server
+        started = []
+        with patch.object(server, "EFFECTS", self._engine(started)), \
+                patch.object(server, "DEV", SimpleNamespace(kb=None, lock=threading.Lock())):
+            mode = server._adopt_dynamic_effect({
+                "connected": True,
+                "light": {"mode": "LightMusicFollow2", "speed": 3},
+            })
+        self.assertEqual(mode, "music")
+        self.assertEqual(started, [("music", 3)])
+
+    def test_screen_color_on_the_side_light_is_resumed(self):
+        from butler import server
+        started = []
+        with patch.object(server, "EFFECTS", self._engine(started)), \
+                patch.object(server, "DEV", SimpleNamespace(kb=None, lock=threading.Lock())):
+            mode = server._adopt_dynamic_effect({
+                "connected": True,
+                "light": {"mode": "LightAlwaysOn", "speed": 1},
+                "sideLight": {"mode": "LightScreenColor", "speed": 4},
+            })
+        self.assertEqual(mode, "screen")
+        self.assertEqual(started, [("screen", 4)])
+
+    def test_a_static_effect_is_left_alone(self):
+        from butler import server
+        started = []
+        with patch.object(server, "EFFECTS", self._engine(started)), \
+                patch.object(server, "DEV", SimpleNamespace(kb=None, lock=threading.Lock())):
+            mode = server._adopt_dynamic_effect({
+                "connected": True,
+                "light": {"mode": "LightRipple", "speed": 2},
+                "sideLight": {"mode": "LightSnake", "speed": 2},
+            })
+        self.assertIsNone(mode)
+        self.assertEqual(started, [])
+
+    def test_a_running_stream_is_not_restarted(self):
+        from butler import server
+        started = []
+        with patch.object(server, "EFFECTS", self._engine(started, active="music")), \
+                patch.object(server, "DEV", SimpleNamespace(kb=None, lock=threading.Lock())):
+            mode = server._adopt_dynamic_effect({
+                "connected": True,
+                "light": {"mode": "LightMusicFollow2", "speed": 2},
+            })
+        self.assertIsNone(mode)
+        self.assertEqual(started, [])
+
+    def test_a_disconnected_keyboard_is_ignored(self):
+        from butler import server
+        started = []
+        with patch.object(server, "EFFECTS", self._engine(started)):
+            self.assertIsNone(server._adopt_dynamic_effect(
+                {"connected": False, "error": "not found"}))
+        self.assertEqual(started, [])
+
+    def test_a_capture_failure_is_not_retried_immediately(self):
+        from butler import server
+        started = []
+        engine = self._engine(started, exc=EffectsUnavailable("no audio device"))
+        with patch.object(server, "EFFECTS", engine), \
+                patch.object(server, "DEV", SimpleNamespace(kb=None, lock=threading.Lock())):
+            status = {"connected": True,
+                      "light": {"mode": "LightMusicFollow2", "speed": 2}}
+            self.assertIsNone(server._adopt_dynamic_effect(status))
+            self.assertIsNone(server._adopt_dynamic_effect(status))
+        self.assertEqual(started, [])
+
+    def test_warm_up_survives_a_missing_keyboard(self):
+        from butler import server
+        with patch.object(server, "DEV") as manager:
+            manager.status.side_effect = RuntimeError("no keyboard")
+            self.assertIsNone(server._warm_up())
+        manager.status.assert_called_once_with()
 
 
 if __name__ == "__main__":
