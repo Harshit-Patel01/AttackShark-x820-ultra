@@ -1,16 +1,16 @@
 """2.4G dongle transport tests.
 
-The dongle needs the official handshake (0xF6 select, 0xF7 readiness, 0xFC
-notice read) before every keyboard report. These tests exercise it with a fake
-HID device so no hardware is touched.
+The dongle needs the handshake the official page uses (0xFE 0x40 to ready the
+keyboard channel, 0xF7 readiness polls) before every keyboard report. These
+tests exercise it with a fake HID device so no hardware is touched.
 """
 import threading
 import unittest
 from unittest.mock import patch
 
 from butler import core
-from butler.core import (DONGLE_CMD_NOTICE_READ, DONGLE_CMD_SELECT,
-                         DONGLE_CMD_STATUS, DONGLE_SELECT_KEYBOARD, Keyboard)
+from butler.core import (DONGLE_CMD_POKE, DONGLE_CMD_STATUS, DONGLE_POKE_ARG,
+                         Keyboard)
 from butler.hidwin import HidDeviceInfo
 
 
@@ -37,6 +37,7 @@ class FakeDevice:
 
     def get_feature(self, length=65):
         if self._last[:1] == bytes([DONGLE_CMD_STATUS]):
+            self._last = b""
             return self.status
         return self.payload
 
@@ -54,7 +55,6 @@ def _keyboard(pid, dev):
     kb._last_io = 0.0
     kb.dongle = pid in core.DONGLE_PIDS
     kb._dongle_on = None
-    kb._dongle_channel = None
     return kb
 
 
@@ -70,21 +70,20 @@ class DongleTransportTests(unittest.TestCase):
             reply = kb.cmd([135], expect=135, retries=0, delay=0)
         self.assertEqual(reply[0], 135)
         self.assertIsNone(kb._dongle_on)
-        for value in (DONGLE_CMD_SELECT, DONGLE_CMD_STATUS, DONGLE_CMD_NOTICE_READ):
+        for value in (DONGLE_CMD_POKE, DONGLE_CMD_STATUS):
             self.assertEqual(_first_bytes(dev.sent, value), [])
 
-    def test_dongle_selects_the_keyboard_and_notices_the_read(self):
+    def test_dongle_pokes_the_keyboard_channel_before_a_write(self):
         dev = FakeDevice(READY)
         kb = _keyboard(0x5052, dev)
         with patch("butler.core.sleep_ms"):
             reply = kb.cmd([135], expect=135, retries=0, delay=0)
         self.assertTrue(kb._dongle_on)
         self.assertEqual(reply[0], 135)
-        selects = _first_bytes(dev.sent, DONGLE_CMD_SELECT)
-        self.assertTrue(selects)
-        self.assertEqual(selects[0][1], DONGLE_SELECT_KEYBOARD)
+        pokes = _first_bytes(dev.sent, DONGLE_CMD_POKE)
+        self.assertTrue(pokes)
+        self.assertEqual(pokes[0][1], DONGLE_POKE_ARG)
         self.assertTrue(_first_bytes(dev.sent, DONGLE_CMD_STATUS))
-        self.assertTrue(_first_bytes(dev.sent, DONGLE_CMD_NOTICE_READ))
 
     def test_dongle_without_the_control_protocol_falls_back(self):
         dev = FakeDevice(NOT_READY, payload=bytes([135]) + bytes(63))
@@ -93,7 +92,8 @@ class DongleTransportTests(unittest.TestCase):
             reply = kb.cmd([135], expect=135, retries=0, delay=0)
         self.assertFalse(kb._dongle_on)
         self.assertEqual(reply[0], 135)
-        self.assertEqual(_first_bytes(dev.sent, DONGLE_CMD_NOTICE_READ), [])
+        # Only the single probe poke goes out; the command itself is raw.
+        self.assertEqual(len(_first_bytes(dev.sent, DONGLE_CMD_POKE)), 1)
 
     def test_probe_runs_once_per_connection(self):
         dev = FakeDevice(READY)
@@ -112,6 +112,21 @@ class DongleTransportTests(unittest.TestCase):
         lighting = _info(0x5052, path=r"\\?\HID#VID_3151&PID_5052&MI_02#b")
         with patch("butler.hidwin.enumerate_hid", return_value=iter([other, lighting])):
             self.assertEqual(hidwin.find_keyboard().path, lighting.path)
+
+    def test_find_keyboard_retries_until_the_dongle_appears(self):
+        from butler import hidwin
+        device = _info(0x5052, path=r"\\?\HID#VID_3151&PID_5052&MI_02#b")
+        calls = {"n": 0}
+
+        def enumeration():
+            calls["n"] += 1
+            return iter([]) if calls["n"] == 1 else iter([device])
+
+        with patch("butler.hidwin.enumerate_hid", side_effect=enumeration), \
+                patch("butler.hidwin.sleep_ms"):
+            found = hidwin.find_keyboard()
+        self.assertEqual(found.path, device.path)
+        self.assertEqual(calls["n"], 2)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any
 
-from .hidwin import HidDevice, HidError, find_keyboard, sleep_ms
+from .hidwin import HidDevice, HidDeviceInfo, HidError, find_keyboard, sleep_ms
 
 # ---------------------------------------------------------------- constants
 LIGHT_MODES = [
@@ -72,15 +72,62 @@ COMMON_COLORS = {
 }
 
 # ---------------------------------------------------------- 2.4G dongle layer
-# Behind the 2.4G dongle the keyboard is a separate channel that must be
-# selected and polled before every command. These are the raw control reports
-# the official driver sends with its dongle transport (never checksummed):
+# Behind the 2.4G dongle the keyboard is a separate channel. These are the raw
+# control reports the official page sends through its HID service, captured on
+# the wire (they are never YC-checksummed):
 DONGLE_PIDS = frozenset({0x5052, 0x5006})
-DONGLE_SELECT_KEYBOARD = 10
-DONGLE_SELECT_MOUSE = 5
-DONGLE_CMD_SELECT = 0xF6        # 0xF6 <channel>: pick keyboard (10) / mouse (5)
+DONGLE_CMD_POKE = 0xFE          # 0xFE 0x40 readies the keyboard channel
+DONGLE_POKE_ARG = 0x40
 DONGLE_CMD_STATUS = 0xF7        # 0xF7 -> [canRead, battery..., canSend, ...]
-DONGLE_CMD_NOTICE_READ = 0xFC   # 0xFC: release the buffered keyboard reply
+DONGLE_CMD_FETCH = 0xFC         # 0xFC pops the keyboard report the dongle queued
+DONGLE_CMD_ARM = (0xF6, 0x0A)   # sent once after opening: arms the reply queue
+
+# ``cmd(expect=ANY_REPLY)`` reads a payload that is not a command echo: the 0x8C
+# colour blocks, the key matrix and the macro pages return raw data.
+ANY_REPLY = object()
+
+# ------------------------------------------------ dynamic effect frames (0x0D/0x0E)
+# Decoded from a loopback capture of the official driver's stack while it
+# streamed to the keyboard (see docs/PROTOCOL.md §4.13).  The two sync slots are
+# *not* the old 0x0F 21x6 RGB frame: they are plain 64-byte reports written
+# about 30 times a second.
+MUSIC_BANDS = 42                # audio bands, quantised to 0..6 (7 steps)
+MUSIC_LEVEL_MAX = 6
+CMD_MUSIC_FLOW = 0x0D           # 42 band levels
+CMD_SCREEN_COLOR = 0x0E         # one RGB triple
+DONGLE_CHANNEL_MUSIC = 0x16     # 0xFE 0x16 precedes every 0x0D over 2.4G
+DONGLE_CHANNEL_SCREEN = 0x08    # 0xFE 0x08 precedes every 0x0E over 2.4G
+
+
+def encode_music_flow(levels, dongle: bool = False) -> bytes:
+    """Encode 42 band levels into the 64-byte payload of a 0x0D report.
+
+    Over the cable the levels go one per byte after the YC checksum, so the
+    report is ``00 0D 00*6 F2 L0..L41 00*14`` on the wire.  Behind the 2.4G
+    dongle the same 42 levels are packed two per byte (4 bits each) and the
+    report is sent raw: ``00 0D B0..B20 00*42``.  Both layouts were captured
+    from the official stack.
+    """
+    values = [max(0, min(MUSIC_LEVEL_MAX, int(v))) for v in list(levels)[:MUSIC_BANDS]]
+    values += [0] * (MUSIC_BANDS - len(values))
+    if dongle:
+        packed = bytes((values[i * 2] << 4) | values[i * 2 + 1]
+                       for i in range(MUSIC_BANDS // 2))
+        return bytes([CMD_MUSIC_FLOW]) + packed + bytes(64 - 1 - len(packed))
+    return (bytes([CMD_MUSIC_FLOW]) + bytes(6) + bytes([255 - CMD_MUSIC_FLOW])
+            + bytes(values) + bytes(64 - 8 - MUSIC_BANDS))
+
+
+def encode_screen_color(rgb, dongle: bool = False) -> bytes:  # noqa: ARG001
+    """Encode one RGB triple into the 64-byte payload of a 0x0E report.
+
+    Only one layout was ever captured, and it carries no checksum: ``00 0E R G
+    B`` followed by zeros. It is used on both transports; the earlier cable
+    variant with a checksum at byte 7 was an inference and made the keyboard
+    flicker over the cable.
+    """
+    r, g, b = (max(0, min(255, int(v))) for v in tuple(rgb)[:3])
+    return bytes([CMD_SCREEN_COLOR, r, g, b]) + bytes(60)
 
 
 def encode_macro(macro: dict[str, Any] | None) -> bytes:
@@ -181,8 +228,9 @@ def u32(b: bytes, off: int) -> int:
 class Keyboard:
     """One open handle to the keyboard's vendor HID collection."""
 
-    def __init__(self):
-        info = find_keyboard()
+    def __init__(self, info: HidDeviceInfo | None = None):
+        if info is None:
+            info = find_keyboard()
         if info is None:
             raise HidError(
                 "Keyboard not found. Connect the X820 Ultra over USB "
@@ -194,7 +242,6 @@ class Keyboard:
         # 2.4G dongle transport state (see _dongle_guard below).
         self.dongle = info.pid in DONGLE_PIDS
         self._dongle_on: bool | None = None
-        self._dongle_channel: int | None = None
 
     def close(self) -> None:
         with self.lock:
@@ -220,11 +267,50 @@ class Keyboard:
     def _read(self, delay: float = 0.012) -> bytes:
         if self.dongle:
             self._dongle_guard("can_read")
-            if self._dongle_on:
-                self._raw_send((DONGLE_CMD_NOTICE_READ,))
         if delay:
             time.sleep(delay)
         return self.dev.get_feature(65)
+
+    def _read_reply(self, expect: int | None = None, delay: float = 0.03,
+                    tries: int = 6) -> bytes:
+        """Read the keyboard's answer, fetching it from the 2.4G dongle.
+
+        Decoded from the official stack (capture of `hid.HidService`): after the
+        command it polls ``0xF7`` and, once the dongle reports a queued report,
+        sends ``0xFC`` and reads the reply. Without the ``0xFC`` step the dongle
+        keeps answering with its own status frame, which is why reads looked
+        impossible over 2.4G. ``expect=None`` accepts any payload (the six 0x8C
+        blocks, the matrix and the macro pages are raw data, not an echo).
+        """
+        if not getattr(self, "dongle", False) or getattr(self, "_dongle_on", None) is False:
+            # Cable: the reply is the current feature report. A stale frame can
+            # still occupy it (the last sync frame written before a replug), so
+            # give the keyboard a few fast chances before declaring a mismatch.
+            last: bytes = b""
+            for attempt in range(tries if expect is not None else 1):
+                last = self._read(delay if attempt == 0 else 0.006)
+                if expect is None or (last and last[0] == expect):
+                    return last
+            return last
+        last = b""
+        for attempt in range(tries):
+            if delay:
+                time.sleep(delay if attempt else 0.01)
+            self._raw_send((DONGLE_CMD_STATUS,))
+            sleep_ms(10)
+            status = self._raw_read()
+            if expect is not None and status and status[0] == expect:
+                return status                      # the reply arrived directly
+            if status and status[0] == 1:           # canRead: a report is queued
+                self._raw_send((DONGLE_CMD_FETCH,))
+                sleep_ms(10)
+                last = self._raw_read()
+                if expect is None or (last and last[0] == expect):
+                    return last
+                last = last or status
+            else:
+                last = status or last
+        return last
 
     # ------------------------------------------------------ 2.4G dongle layer
     def _raw_send(self, payload) -> None:
@@ -243,24 +329,22 @@ class Keyboard:
         """True when the dongle answers the 0xF7 status report at all.
 
         Some firmwares present the vendor collection without the dongle control
-        protocol; in that case we leave the raw path untouched.
+        protocol; in that case we leave the raw path untouched. When it does
+        answer, ``0xF6 0x0A`` is sent once: captured from the official stack,
+        and without it ``canRead`` stays 0 and no reply is ever queued.
         """
-        self._raw_send((DONGLE_CMD_SELECT, DONGLE_SELECT_KEYBOARD))
-        self._dongle_channel = DONGLE_SELECT_KEYBOARD
+        self._raw_send((DONGLE_CMD_POKE, DONGLE_POKE_ARG))
         for _ in range(3):
             sleep_ms(50)
             self._raw_send((DONGLE_CMD_STATUS,))
             sleep_ms(10)
             reply = self._raw_read()
             if reply and any(reply[:8]):
+                self._raw_send(DONGLE_CMD_ARM)
+                sleep_ms(20)
+                self._raw_send((DONGLE_CMD_POKE, DONGLE_POKE_ARG))
                 return True
         return False
-
-    def _dongle_select(self) -> None:
-        if self._dongle_channel == DONGLE_SELECT_KEYBOARD:
-            return
-        self._raw_send((DONGLE_CMD_SELECT, DONGLE_SELECT_KEYBOARD))
-        self._dongle_channel = DONGLE_SELECT_KEYBOARD
 
     def _dongle_status(self) -> dict[str, bool]:
         self._raw_send((DONGLE_CMD_STATUS,))
@@ -272,14 +356,13 @@ class Keyboard:
         }
 
     def _dongle_guard(self, want: str) -> None:
-        """Mirror the official driver's 2.4G handshake before a report.
+        """Mirror the official page's 2.4G handshake before a report.
 
-        The official app never talks to the dongle directly: for every command
-        on ``CONNECT === "24g"`` it selects the keyboard channel (0xF6), waits
-        until the dongle reports it can send / read (0xF7) and, before a read,
-        posts the 0xFC notice so the buffered reply is released. Without it raw
-        reports reach the dongle but not the keyboard, which is why the 0x87
-        read-back failed only over 2.4G.
+        Captured from qmk.top on the dongle: before a write it sends
+        ``0xFE 0x40`` to ready the keyboard channel and then polls ``0xF7``
+        (canSend / canRead); it does not use the older 0xF6/0xFC pair. Without
+        this the raw report reaches the dongle but not the keyboard, which is
+        why 0x87/0x88 read-backs and the sync slots failed only over 2.4G.
         """
         if not self.dongle:
             return
@@ -287,28 +370,44 @@ class Keyboard:
             self._dongle_on = self._dongle_probe()
         if not self._dongle_on:
             return
-        self._dongle_select()
+        if want == "can_send":
+            self._raw_send((DONGLE_CMD_POKE, DONGLE_POKE_ARG))
         for _ in range(5):
             if self._dongle_status()[want]:
                 return
             sleep_ms(40)
 
     def cmd(self, payload, bit: int = 7, delay: float = 0.012,
-            retries: int = 2, expect: int | None = None) -> bytes:
+            retries: int = 2, expect: int | None | object = None) -> bytes:
         """Send a feature report and read the response.
 
         Retries when the first response byte is not the expected command.
+        ``expect=ANY_REPLY`` reads a payload that is not a command echo (colour
+        blocks, matrix, macro pages) through the same path.
         """
         last: bytes | None = None
         for attempt in range(retries + 1):
             with self.lock:
                 self._send(payload, bit)
-                last = self._read(delay)
-            if expect is None or (last and last[0] == expect):
+                if expect is None:
+                    last = self._read(delay)
+                elif expect is ANY_REPLY:
+                    last = self._read_reply(None, delay)
+                else:
+                    last = self._read_reply(expect, delay)
+            if expect is None or expect is ANY_REPLY or (last and last[0] == expect):
                 return last
             if attempt < retries:
                 sleep_ms(20)
-        raise HidError(f"Unexpected keyboard response for command 0x{payload[0]:02X}")
+        if getattr(self, "dongle", False):
+            raise HidError(
+                f"The 2.4G receiver did not return the reply for "
+                f"0x{payload[0]:02X} (got {last[:6].hex(' ') if last else 'nothing'}). "
+                f"Not every command is answered over the wireless receiver; "
+                f"connect the cable to read that value.")
+        detail = last[:8].hex(" ") if last else "nothing"
+        raise HidError(f"Unexpected keyboard response for command "
+                       f"0x{payload[0]:02X} (got {detail})")
 
     # ------------------------------------------------------------- identity
     def get_device_id(self) -> int | None:
@@ -424,14 +523,28 @@ class Keyboard:
                 sleep_ms(80)
         return None
 
+    def _looks_like_dongle_status(self, data: bytes) -> bool:
+        """True for the receiver's own status frame (not a keyboard payload)."""
+        if not getattr(self, "dongle", False) or len(data) < 8:
+            return False
+        return data[0] in (0, 1) and data[2] == 0 and data[3] == 0 and data[6] == 1
+
+    def _require_payload(self, data: bytes, what: str) -> bytes:
+        """Reject the dongle's status frame with a message that says what to do."""
+        if self._looks_like_dongle_status(data):
+            raise HidError(
+                f"The 2.4G receiver does not return the {what}: the keyboard only "
+                f"answers it over the USB cable. Connect the cable to read it.")
+        return data
+
     def get_key_colors(self) -> bytes:
         """Read the six raw RGB blocks for custom lighting slot zero."""
         blocks = []
         for chunk in range(6):
-            data = self.cmd([140, 0, 255, chunk], expect=None, retries=0)
+            data = self.cmd([140, 0, 255, chunk], expect=ANY_REPLY, retries=0)
             if len(data) != 64:
                 raise HidError("Incomplete response while reading colors")
-            blocks.append(data)
+            blocks.append(self._require_payload(data, "colour map"))
         return b"".join(blocks)
 
     def set_key_colors(self, data: bytes) -> None:
@@ -533,6 +646,23 @@ class Keyboard:
         self.cmd(e, bit=8, expect=None, retries=0)
         time.sleep(0.12)
         return True
+
+    # ------------------------------------------------- dynamic effect frames
+    def send_effect_frame(self, payload: bytes, channel: int) -> None:
+        """Write one 0x0D/0x0E frame, poking the 2.4G channel first.
+
+        The official stack sends ``0xFE <channel>`` immediately before every
+        streamed report (``0x16`` for Music flow, ``0x08`` for Screen color) and
+        no ``0xF7`` poll, which keeps the ~30 Hz cadence. Over the cable the same
+        report goes out bare.
+        """
+        with self.lock:
+            if self.dongle:
+                if self._dongle_on is None:
+                    self._dongle_on = self._dongle_probe()
+                if self._dongle_on:
+                    self._raw_send((DONGLE_CMD_POKE, channel))
+            self._raw_send(payload)
 
     # --------------------------------------------------------------- options
     def get_kb_option(self) -> dict[str, Any] | None:
@@ -651,7 +781,9 @@ class Keyboard:
 
         ready = False
         for _ in range(10):
-            r = self.cmd(meta, bit=7, delay=0.1, retries=0)
+            # The readiness reply must be fetched from the 2.4G receiver; a
+            # plain feature read only returns the receiver's status frame.
+            r = self.cmd(meta, bit=7, delay=0.1, retries=0, expect=ANY_REPLY)
             if r and len(r) > 1 and r[0] == 165 and r[1] == 1:
                 ready = True
                 break
@@ -674,8 +806,19 @@ class Keyboard:
             header[5] = (i >> 8) & 0xFF
             header[6] = len(piece)
             payload = bytes(header) + piece + bytes(chunk_size - len(piece))
-            with self.lock:
-                self._send(payload, 7)
+            # A 128x128 frame is ~590 reports; one busy report must not throw
+            # away the whole upload, so retry it once before giving up.
+            for attempt in range(2):
+                try:
+                    with self.lock:
+                        self._send(payload, 7)
+                    break
+                except HidError:
+                    if attempt:
+                        raise HidError(
+                            f"Screen upload stopped at chunk {i + 1} of {total} "
+                            f"for frame {frame + 1} of {frames}")
+                    sleep_ms(25)
             sleep_ms(2)
 
     def send_images(self, frames: list[bytes], left: int, top: int, right: int,
@@ -709,10 +852,10 @@ class Keyboard:
         out = bytearray()
         for chunk in range(8):
             # Matrix responses are raw 64-byte data, not command-echo packets.
-            r = self.cmd([138, profile, 255, chunk, layer], expect=None, retries=0)
+            r = self.cmd([138, profile, 255, chunk, layer], expect=ANY_REPLY, retries=0)
             if len(r) < 64:
                 raise HidError("Incomplete response while reading the key matrix")
-            out += r[:64]
+            out += self._require_payload(r[:64], "key matrix")
         return bytes(out)
 
     def set_key_group(self, profile: int, slot: int, group: list[int] | bytes,
@@ -766,10 +909,10 @@ class Keyboard:
             raise ValueError("Macro slot out of range (0–49)")
         out = bytearray()
         for page in range(4):
-            r = self.cmd([139, slot & 0xFF, page], expect=None, retries=0)
+            r = self.cmd([139, slot & 0xFF, page], expect=ANY_REPLY, retries=0)
             if len(r) < 64:
                 raise HidError("Incomplete response while reading the macro")
-            chunk = r[:64]
+            chunk = self._require_payload(r[:64], "macro slots")
             out += chunk
             if not any(chunk):
                 break
@@ -817,8 +960,10 @@ class Keyboard:
             errors.append(f"USB identity/version: {exc}")
         try:
             result["rfVersion"] = self.get_rf_version()
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"RF version: {exc}")
+        except Exception:  # noqa: BLE001
+            # 0x80 is not answered over the 2.4G receiver; it is only
+            # diagnostics, so it must not surface as a read failure.
+            result["rfVersion"] = None
         try:
             result["oled"] = self.get_oled_version()
         except Exception as exc:  # noqa: BLE001

@@ -202,7 +202,22 @@ AK820_PID = 0x5056
 KEYBOARD_PIDS = (0x5056, 0x5002, 0x5052, 0x5006)
 
 
-def find_keyboard() -> HidDeviceInfo | None:
+def find_keyboard(retries: int = 3, delay_ms: float = 200) -> HidDeviceInfo | None:
+    """Return the vendor lighting collection, retrying briefly.
+
+    The 2.4G dongle can enumerate a moment after the app starts (and after it
+    wakes), so a single enumeration is not always enough at launch.
+    """
+    for attempt in range(max(1, retries)):
+        match = _find_keyboard_once()
+        if match is not None:
+            return match
+        if attempt + 1 < retries:
+            sleep_ms(delay_ms)
+    return None
+
+
+def _find_keyboard_once() -> HidDeviceInfo | None:
     devices = list(enumerate_hid())
     candidates = [d for d in devices if d.vid == ATTACK_SHARK_VID]
 
@@ -211,7 +226,7 @@ def find_keyboard() -> HidDeviceInfo | None:
 
     # The vendor lighting collection is interface MI_02 on both the cable and
     # the 2.4G dongle. When several vendor collections enumerate (the dongle
-    # expose more than the cable does), prefer that interface.
+    # exposes more than the cable does), prefer that interface.
     for d in candidates:
         if d.pid in KEYBOARD_PIDS and vendor(d) and "&MI_02" in d.path.upper():
             return d
