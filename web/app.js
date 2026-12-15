@@ -175,7 +175,7 @@ async function loadStatus(fillForms = true) {
     state.status = s;
     try {
       renderStatus(fillForms);
-      if (s?.iotManager) renderIotManager(s.iotManager);
+      if (s?.effects) renderEffects(s.effects);
     } catch (err) {
       console.error("renderStatus failed", err);
       toast("Could not render status: " + err.message, "err");
@@ -188,44 +188,110 @@ async function loadStatus(fillForms = true) {
   }
 }
 
+let statusWatcher = null;
+let statusWatcherDelay = 800;
+
+function stopStatusWatcher() {
+  if (statusWatcher) {
+    clearTimeout(statusWatcher);
+    statusWatcher = null;
+  }
+}
+
+/**
+ * Keep polling while the keyboard is not detected. The 2.4G dongle can
+ * enumerate a few seconds after the app starts, and previously the UI loaded
+ * the status once and then sat on "Not detected" until a manual refresh.
+ */
+function watchForKeyboard() {
+  stopStatusWatcher();
+  statusWatcherDelay = 800;
+  const tick = async () => {
+    statusWatcher = null;
+    if (state.status?.connected) { statusWatcherDelay = 800; return; }
+    await loadStatus(false);
+    if (state.status?.connected) { statusWatcherDelay = 800; return; }
+    statusWatcherDelay = Math.min(Math.round(statusWatcherDelay * 1.4), 4000);
+    statusWatcher = setTimeout(tick, statusWatcherDelay);
+  };
+  statusWatcher = setTimeout(tick, statusWatcherDelay);
+}
+
+function transportLabel(s) {
+  const pid = String(s?.pid || "").toLowerCase();
+  if (pid === "5052" || pid === "5006") return "2.4G";
+  if (pid === "5056" || pid === "5002") return "USB";
+  return s?.usbVersion ? "USB" : "connected";
+}
+
+// A failed read is not a lost connection: report it once instead of leaving
+// silent dashes in the Overview.
+let lastReadError = "";
+
+function renderReadErrors(s) {
+  const errors = Array.isArray(s?.errors) ? s.errors : [];
+  const key = errors.join(" | ");
+  if (key && key !== lastReadError) {
+    toast(`Could not read the keyboard state: ${errors[0]}`, "warn", "Read");
+  }
+  lastReadError = key;
+}
+
 function renderStatus(fillForms = true) {
   const s = state.status || {};
   const connected = !!s.connected;
+  const transport = transportLabel(s);
   const connBadge = $("#connBadge");
   connBadge.className = `conn ${connected ? "conn--on" : "conn--off"}`;
   $("#connText").textContent = connected
-    ? `${s.product || "X820 Ultra"} · ${s.usbVersion ? "USB" : "connected"}`
+    ? `${s.product || "X820 Ultra"} · ${transport}`
     : (s.error ? "Not detected" : "Searching…");
-  $("#devicePill").textContent = connected ? `${s.product || "X820 Ultra"} · USB` : "Offline";
+  $("#devicePill").textContent = connected ? `${s.product || "X820 Ultra"} · ${transport}` : "Offline";
   $("#devicePill").className = `pill ${connected ? "on" : "off"}`;
   $("#offlineBanner").classList.toggle("hidden", connected);
+  const routeEl = $("#kvRoute");
+  if (routeEl) {
+    routeEl.textContent = connected ? "direct HID" : "not connected";
+  }
 
   if (!connected) {
     $("#statFirmware").textContent = "—";
     $("#statScreen").textContent = "—";
     $("#statLight").textContent = "—";
     $("#statSideLight").textContent = "—";
+    lastReadError = "";
     return;
   }
 
+  renderReadErrors(s);
+
   $("#heroName").textContent = s.product || "X820 Ultra";
-  $("#heroConn").textContent = "USB";
+  $("#heroConn").textContent = transport;
   $("#heroProfile").textContent = `Profile ${s.profile ?? 0}`;
   $("#heroRate").textContent = s.reportRate ? `${s.reportRate} Hz` : "— Hz";
   $("#heroDebounce").textContent = s.debounce != null ? `Debounce ${s.debounce} ms` : "Debounce —";
 
   const fw = s.usbVersion;
   const fwText = fw ? `${Math.floor(fw / 100)}.${String(fw % 100).padStart(2, "0")}` : "—";
+  // The receiver answers 0xAD with zeros: over 2.4G the keyboard does not report
+  // the OLED/flash versions, so say that instead of leaving a dash that looks
+  // like a failed read. The panel size is a property of this model.
+  const wireless = transport === "2.4G";
+  const oled = s.oled?.oled || null;
+  const flash = s.oled?.flash || null;
+  const unknown = wireless ? "n/a over 2.4G" : "—";
   $("#statFirmware").textContent = fw ? `v${fwText}` : "—";
-  $("#statScreen").textContent = s.oled?.oled ? "128 × 128" : "—";
+  $("#statScreen").textContent = "128 × 128";
   $("#statLight").textContent = s.light?.label || "—";
   $("#statSideLight").textContent = s.sideLight?.label || "—";
 
   $("#statusStamp").textContent = new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
   $("#kvProduct").textContent = s.product || "—";
   $("#kvVidPid").textContent = s.vid ? `${s.vid.toUpperCase()} / ${s.pid.toUpperCase()}` : "—";
-  $("#kvOled").textContent = s.oled?.oled ? `0x${Number(s.oled.oled).toString(16).toUpperCase()}` : "—";
-  $("#kvFlash").textContent = s.oled?.flash ? `0x${Number(s.oled.flash).toString(16).toUpperCase()}` : "—";
+  $("#kvOled").textContent = oled ? `0x${Number(oled).toString(16).toUpperCase()}` : unknown;
+  $("#kvOled").title = wireless && !oled ? "The 2.4G receiver answers 0xAD with zeros" : "";
+  $("#kvFlash").textContent = flash ? `0x${Number(flash).toString(16).toUpperCase()}` : unknown;
+  $("#kvFlash").title = wireless && !flash ? "The 2.4G receiver answers 0xAD with zeros" : "";
   $("#kvSystem").textContent = s.kbOption?.system === "mac" ? "macOS" : "Windows";
   $("#kvPath").textContent = s.path || "—";
   $("#kvPath").title = s.path || "";
@@ -234,8 +300,8 @@ function renderStatus(fillForms = true) {
   $("#infoProduct").textContent = s.product || "—";
   $("#infoVidPid").textContent = s.vid ? `${s.vid.toUpperCase()} / ${s.pid.toUpperCase()}` : "—";
   $("#infoUsb").textContent = fw ? `v${fwText}` : "—";
-  $("#infoOled").textContent = s.oled?.oled ? `0x${Number(s.oled.oled).toString(16).toUpperCase()}` : "—";
-  $("#infoFlash").textContent = s.oled?.flash ? `0x${Number(s.oled.flash).toString(16).toUpperCase()}` : "—";
+  $("#infoOled").textContent = oled ? `0x${Number(oled).toString(16).toUpperCase()}` : unknown;
+  $("#infoFlash").textContent = flash ? `0x${Number(flash).toString(16).toUpperCase()}` : unknown;
   $("#infoSystem").textContent = s.kbOption?.system === "mac" ? "macOS" : "Windows";
 
   // Settings controls
@@ -352,8 +418,8 @@ const LIGHT_PREVIEW = {
 const PREVIEW_DEFAULT_MESSAGE = "Approximate simulation · does not change the keyboard";
 const LIGHT_PREVIEW_NOTES = {
   picture: "The keyboard paints its stored image in cyan; the colour field is ignored.",
-  music: "Audio-driven by iot_manager · Variant picks Upright, Separate or Intersect.",
-  screen: "Mirrors the display while iot_manager is running; otherwise a dim white frame.",
+  music: "Audio-driven by Harmony · Variant picks Upright, Separate or Intersect.",
+  screen: "Mirrors the display while the effect is streaming; otherwise a dim white frame.",
   press: "Simulated flashes; the real effect reacts to the keys you press.",
 };
 
@@ -484,9 +550,9 @@ function updateLightPreview(prefix) {
     note.classList.toggle("hidden", !musicMode);
   } else {
     const special = mode === "LightScreenColor"
-      ? "Screen color mirrors the display while the local iot_manager service is running; without it the keyboard shows a dim white frame."
+      ? "Screen color mirrors the display: Harmony captures the screen and streams its average colour; without the stream the keyboard shows a dim white frame."
       : (musicMode
-        ? "Music flow reacts to this PC's audio through iot_manager. Variant picks Upright, Separate or Intersect (left-to-right bars); Intersect is the default."
+        ? "Music flow reacts to this PC's audio: Harmony captures the system output and streams 42 bands. Variant picks Upright, Separate or Intersect (left-to-right bars); Intersect is the default."
         : null);
     note.classList.toggle("hidden", !special);
     if (special) note.textContent = special;
@@ -555,6 +621,38 @@ function renderVariantButtons(prefix, names) {
     });
     box.append(button);
   });
+}
+
+function loadMusicLevel() {
+  const input = $("#musicLevel");
+  const output = $("#musicLevelOut");
+  if (!input || !output) return;
+  let value = 100;
+  try {
+    const saved = Number(localStorage.getItem("harmony.musicLevel.v1"));
+    if (Number.isFinite(saved) && saved >= 25 && saved <= 200) value = saved;
+  } catch { /* localStorage unavailable */ }
+  let timer = null;
+  const send = (percent) => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try {
+        await api("/api/effects", { method: "POST", body: { level: percent / 100 } });
+      } catch (err) {
+        toast(err.message, "err", "Music level");
+      }
+    }, 180);
+  };
+  input.value = String(value);
+  output.textContent = `${value}%`;
+  input.addEventListener("input", () => {
+    const current = Math.max(25, Math.min(200, Number(input.value) || 100));
+    output.textContent = `${current}%`;
+    try { localStorage.setItem("harmony.musicLevel.v1", String(current)); } catch { /* ignore */ }
+    send(current);
+  });
+  // Push the remembered value once so a fresh server starts at the same level.
+  send(value);
 }
 
 function loadPreviewScale() {
@@ -811,7 +909,7 @@ function bindLightForm(prefix, resetBtn) {
         $("#statLight").textContent = state.status.light?.label || "—";
         $("#statSideLight").textContent = state.status.sideLight?.label || "—";
       }
-      if (data.iotManager) renderIotManager(data.iotManager);
+      if (data.effects) renderEffects(data.effects);
       rawOut.dataset.state = "sent";
       clearTimeout(flashTimer);
       flashTimer = setTimeout(() => { delete rawOut.dataset.state; }, 900);
@@ -881,72 +979,48 @@ function bindLightForm(prefix, resetBtn) {
   });
 }
 
-/* -------------------------------------------------------- iot_manager state */
-let lastIotError = "";
+/* ---------------------------------------------------- dynamic effect stream */
+let lastEffectsError = "";
 
-function iotSummary(status) {
-  const services = status.services || {};
-  const entries = Object.entries(services.services || {});
-  const missing = entries.filter(([, info]) => !info.running).map(([name]) => name);
-  const message = status.error || "";
+function effectsSummary(status) {
+  const s = status || {};
+  const message = s.error || "";
   let text;
   let bad = false;
-  if (!entries.length) {
-    text = services.installed === false ? "driver not installed" : "—";
-    bad = services.installed === false;
-  } else if (message) {
+  if (message) {
     text = message;
     bad = true;
-  } else if (missing.length) {
-    text = `starting… (${missing.join(", ")})`;
-    bad = true;
-  } else if (status.active) {
-    text = `running · ${status.active}`;
+  } else if (s.mode) {
+    const fps = s.fps ? ` · ${s.fps} fps` : "";
+    text = `${s.mode} · ${s.suspended ? "paused" : `streaming${fps}`}`;
   } else {
-    text = services.manager?.running ? "ready" : "stopped";
+    text = s.enabled === false ? "disabled" : "ready";
   }
-  return { text, bad, missing, message };
+  return { text, bad, message };
 }
 
-function renderIotManager(data) {
+function renderEffects(data) {
   const status = data || {};
-  if (state.status) state.status.iotManager = status;
-  const { text, bad, missing, message } = iotSummary(status);
-  const el = $("#kvIot");
+  if (state.status) state.status.effects = status;
+  const { text, bad, message } = effectsSummary(status);
+  const el = $("#kvEffects");
   if (el) {
     el.textContent = text;
-    el.title = message || (missing.length ? `not running: ${missing.join(", ")}` : text);
+    el.title = message || text;
     el.classList.toggle("err", bad);
   }
-  // Only warn for real errors: a missing worker is started on demand and is
-  // visible in the Overview "iot_manager" row and the Repair button.
-  if (message && message !== lastIotError) {
-    toast(message, "err", "iot_manager");
+  // Harmony captures the screen and the audio itself, so an error here means a
+  // capture source could not be opened; it is worth showing once.
+  if (message && message !== lastEffectsError) {
+    toast(message, "err", "Dynamic effects");
   }
-  lastIotError = message;
+  lastEffectsError = message;
 }
 
-async function repairIotManager() {
-  const btn = $("#iotRepair");
-  if (btn) btn.disabled = true;
+async function refreshEffects() {
   try {
-    const data = await api("/api/iot/repair", { method: "POST", body: {} });
-    if (data?.iotManager) renderIotManager(data.iotManager);
-    if (data?.ok) toast("iot_manager services started", "ok", "iot_manager");
-    else toast(data?.iotManager?.error || "Could not start iot_manager", "err", "iot_manager");
-    return data;
-  } catch (err) {
-    toast(err.message, "err", "Could not repair iot_manager");
-    return null;
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function refreshIotManager() {
-  try {
-    const status = await api("/api/status");
-    if (status?.iotManager) renderIotManager(status.iotManager);
+    const status = await api("/api/effects");
+    if (status) renderEffects(status);
     return status;
   } catch {
     return null;
@@ -2476,6 +2550,7 @@ async function boot() {
     fillModeSelect($("#sideMode"), meta.sideLightModes);
     buildSidePreview();
     loadPreviewScale();
+  loadMusicLevel();
   } catch (err) {
     toast("Could not load interface data: " + err.message, "err");
   }
@@ -2485,7 +2560,7 @@ async function boot() {
   bindLightForm("side", $("#sideReset"));
   bindLightPreset();
   bindColorEditor();
-  refreshIotManager();
+  refreshEffects();
   bindScreen();
   bindKeys();
   bindMacros();
@@ -2519,13 +2594,36 @@ async function boot() {
       state.status = await api("/api/reconnect", { method: "POST", body: {} });
       renderStatus(true);
       if (!state.status.connected) throw new Error(state.status.error || "Could not connect to the keyboard.");
+      stopStatusWatcher();
       if ($("#page-keys").classList.contains("active")) await loadKeys();
-    } catch (err) { toast(err.message, "err"); }
+    } catch (err) { toast(err.message, "err"); watchForKeyboard(); }
     finally { buttons.forEach((button) => setButtonBusy(button, false)); }
   }
   $("#reconnectBtn").addEventListener("click", reconnect);
   $("#bannerReconnect").addEventListener("click", reconnect);
-  $("#iotRepair")?.addEventListener("click", () => repairIotManager());
+
+  try {
+    const conn = await api("/api/connection");
+    if ($("#connMode") && conn?.mode) $("#connMode").value = conn.mode;
+  } catch {
+    // Older server without /api/connection; leave Auto.
+  }
+  $("#connMode")?.addEventListener("change", async (ev) => {
+    const mode = ev.target.value;
+    try {
+      const res = await api("/api/connection", { method: "POST", body: { mode } });
+      state.status = res.status || state.status;
+      renderStatus(true);
+      if (state.status?.connected) {
+        toast("Connected over direct HID", "ok");
+      } else {
+        toast("Not connected yet — retrying…", "warn");
+        watchForKeyboard();
+      }
+    } catch (err) {
+      toast(err.message, "err", "Connection");
+    }
+  });
 
   $("#shutdownBtn").addEventListener("click", async () => {
     const ok = await confirmDialog(
@@ -2543,6 +2641,7 @@ async function boot() {
   });
 
   await loadStatus(true);
+  if (!state.status?.connected) watchForKeyboard();
   if (state.status?.connected && $("#page-keys").classList.contains("active")) await loadKeys();
   if (state.status?.connected && $("#page-macros").classList.contains("active") && !state.macros.loaded) {
     state.macros.loaded = true;
