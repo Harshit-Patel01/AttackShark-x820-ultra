@@ -57,4 +57,5 @@ if ($OneFile) {
     Write-Host "Always use dist\Harmony\Harmony.exe; build\Harmony is not the final app."
     Write-Host "Do not move Harmony.exe alone: the _internal folder must stay next to it."
 }
-Write-Host "A new launch reclaims the port and replaces a previous Harmony instance."
+Write-Host "Launching again opens the existing window; use --replace to restart it."
+Write-Host "Stop it from the UI (Quit Harmony) or with: Stop-Process -Name Harmony"

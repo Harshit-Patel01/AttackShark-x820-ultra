@@ -115,11 +115,16 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_colors_changed_externally_are_not_overwritten(self):
         import base64
+        from butler.server import _colour_map
         original = bytes(384)
         changed = bytearray(original)
         changed[0] = 255
+        # The device map differs from the client copy on a slot that the layout
+        # translation keeps 1:1 (slot 1), so the mismatch must be detected.
+        device = bytearray(original)
+        device[3] = 255
         keyboard = Mock()
-        keyboard.get_key_colors.return_value = bytes([1]) + original[1:]
+        keyboard.get_key_colors.return_value = _colour_map(bytes(device), False)
         manager = DeviceManager()
         manager.kb = keyboard
         body = {"original": base64.b64encode(original).decode(),
@@ -131,11 +136,14 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_color_write_reads_back_before_activating(self):
         import base64
+        from butler.server import _colour_map
         original = bytes(384)
         edited = bytearray(original)
         edited[:3] = bytes([10, 20, 30])
+        # The device stores the map in its own order: the handler translates.
+        device = _colour_map(bytes(edited), False)
         keyboard = Mock()
-        keyboard.get_key_colors.side_effect = [original, bytes(edited)]
+        keyboard.get_key_colors.side_effect = [original, device]
         keyboard.get_light.side_effect = [
             {"mode": "LightWave", "brightness": 4, "speed": 2},
             {"mode": "LightUserPicture", "brightness": 4, "speed": 2},
@@ -147,12 +155,21 @@ class ReliabilityTests(unittest.TestCase):
         with patch("butler.server.DEV", manager):
             result = Handler.__new__(Handler)._set_key_colors(body)
         self.assertTrue(result["ok"])
-        keyboard.set_key_colors.assert_called_once_with(bytes(edited))
-        self.assertLess(keyboard.mock_calls.index(unittest.mock.call.set_key_colors(bytes(edited))),
+        expected = _colour_map(bytes(edited), False)
+        keyboard.set_key_colors.assert_called_once_with(expected)
+        self.assertLess(keyboard.mock_calls.index(unittest.mock.call.set_key_colors(expected)),
                         keyboard.mock_calls.index(unittest.mock.call.set_light("LightUserPicture", brightness=4, speed=2, option=0)))
 
 
 class PortProbeTests(unittest.TestCase):
+    def test_second_launch_reopens_the_window(self):
+        from butler import server
+        with patch.object(server, "_port_in_use", return_value=True), \
+                patch.object(server, "_probe_harmony", return_value=(True, 1234)), \
+                patch.object(server, "open_ui") as ui:
+            self.assertEqual(server.main(["--port", "8737"]), 0)
+        ui.assert_called_once()
+
     def test_detects_an_in_use_port(self):
         import socket
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
