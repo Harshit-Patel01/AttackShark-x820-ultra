@@ -19,11 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .core import (DONGLE_PIDS, Keyboard, HidError, LIGHT_LABELS, LIGHT_MODES,
+from .core import (Keyboard, HidError, LIGHT_LABELS, LIGHT_MODES,
                    MACRO_BYTES, MACRO_SLOTS, REPORT_RATES, SIDE_LIGHT_MODES,
-                   SYSTEMS)
-from .iot_manager import (DYNAMIC_MODES, IotManager, IotManagerError,
-                          missing_services, services_snapshot, start_manager)
+                   SYSTEMS, find_keyboard)
+from .dynamics import EffectsEngine, EffectsUnavailable
 
 if getattr(sys, "frozen", False):
     # PyInstaller onedir/onefile: bundled data lives in _MEIPASS (the
@@ -55,6 +54,14 @@ for _k in LAYOUT.get("keys", []):
 
 COMBO_NAMES = {0xE0: "Ctrl", 0xE1: "Shift", 0xE2: "Alt", 0xE3: "Win",
                0xE4: "Ctrl", 0xE5: "Shift", 0xE6: "Alt", 0xE7: "Win"}
+
+# Light modes that stay idle unless a frame stream is running. Harmony produces
+# that stream itself (butler/dynamics.py); see docs/PROTOCOL.md §4.13.
+DYNAMIC_MODES = {
+    "LightScreenColor": "screen",
+    "LightMusicFollow2": "music",
+    "LightMusicFollow3": "music",
+}
 
 
 def key_label(hid: int) -> str:
@@ -109,11 +116,24 @@ def decode_group(group: bytes) -> dict:
 
 
 class DeviceManager:
+    """Direct HID to the keyboard, over the cable or the 2.4G dongle.
+
+    There is no service in between: :func:`butler.core.find_keyboard` locates the
+    vendor lighting collection (interface ``MI_02``) for both the wired PIDs and
+    the receiver's, and :class:`butler.core.Keyboard` speaks the protocol over
+    ``hid.dll``. When the collection is not there yet (keyboard asleep, dongle
+    re-pairing) the manager rescans for a few seconds before giving up.
+    """
+
+    RESCAN_SECONDS = 4.0
+
     def __init__(self):
         self.lock = threading.RLock()
         self.kb: Keyboard | None = None
         self.last_error: str | None = None
         self.last_status: dict | None = None
+        self.transport = "auto"     # auto | direct
+        self.route = "direct"
 
     def close(self):
         with self.lock:
@@ -126,19 +146,63 @@ class DeviceManager:
 
     def _connect(self) -> Keyboard:
         self.close()
-        self.kb = Keyboard()
+        self.kb = self._open_keyboard()
         self.last_error = None
         return self.kb
 
+    def reconnect(self) -> Keyboard | None:
+        """Reopen the device after a transport error.
+
+        Called by the effect engine when a frame write fails (the handle dies
+        when the keyboard is unplugged or the cable is swapped for the dongle).
+        Returns the new handle, or ``None`` when the keyboard is not there.
+        """
+        with self.lock:
+            try:
+                return self._connect()
+            except Exception:  # noqa: BLE001 - the device is simply absent
+                self.close()
+                return None
+
+    def _open_keyboard(self) -> Keyboard:
+        # ``auto`` keeps looking for a few seconds so a dongle that is still
+        # pairing (or a keyboard just plugged in) is picked up without a manual
+        # retry; ``direct`` fails on the first pass for a fast error.
+        deadline = time.monotonic() + (self.RESCAN_SECONDS if self.transport == "auto" else 0.0)
+        while True:
+            info = find_keyboard()
+            if info is not None:
+                self.route = "direct"
+                return Keyboard(info=info)
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.4)
+        raise HidError("Keyboard not found over USB or the 2.4G dongle. Connect it, "
+                       "press a key to wake the receiver and try again.")
+
+    def connection(self) -> dict:
+        return {"mode": self.transport, "route": self.route}
+
+    def set_transport(self, mode: str) -> dict:
+        if mode not in ("auto", "direct"):
+            raise ValueError("Invalid connection mode")
+        with self.lock:
+            self.transport = mode
+            self.close()
+            self.last_status = None
+        return self.connection()
+
     def call(self, fn, *, write=False):
         with self.lock:
-            # While iot_manager is streaming 0x0F frames on the same interface a
-            # HID write/read conflicts with it, so pause and re-attach around it.
-            resumed = IOT.active if write else None
+            # A streaming effect owns the interface: the firmware does not answer
+            # reads (and a write would be interleaved into the frame stream), so
+            # pause it around every exchange and re-attach afterwards. When the
+            # caller already paused it (dynamic_light) leave it alone.
+            resumed = None if EFFECTS.suspended else EFFECTS.active
             if resumed:
                 try:
-                    IOT.suspend()
-                except IotManagerError:
+                    EFFECTS.suspend()
+                except EffectsUnavailable:
                     resumed = None
             info = None
             try:
@@ -150,8 +214,10 @@ class DeviceManager:
                     self.last_error = str(exc)
                     if write:
                         self.close()
-                        raise HidError("Could not confirm the write; it may already have been applied. "
-                                       "Reconnect and read the configuration before trying again.") from exc
+                        raise HidError(
+                            f"Could not confirm the write ({exc}); it may already "
+                            f"have been applied. Reconnect and read the "
+                            f"configuration before trying again.") from exc
                     # One reconnect attempt for stale handles / replugged devices.
                     try:
                         kb = self._connect()
@@ -164,9 +230,10 @@ class DeviceManager:
             finally:
                 if resumed:
                     try:
-                        IOT.start(resumed, info)
-                    except IotManagerError as exc:
-                        _log_iot_error(exc)
+                        time.sleep(0.25)
+                        EFFECTS.start(resumed, info)
+                    except EffectsUnavailable as exc:
+                        _log_effects_error(exc)
 
     def status(self, io: bool = True) -> dict:
         if not io and self.last_status is not None:
@@ -174,76 +241,40 @@ class DeviceManager:
         try:
             status = self.call(lambda kb: kb.status())
         except Exception as exc:  # noqa: BLE001
-            return {"connected": False, "error": str(exc)}
+            return {"connected": False, "error": str(exc), "route": self.route}
+        status["route"] = self.route
         self.last_status = status
         return status
 
 
 DEV = DeviceManager()
 
-# iot_manager only runs when the official driver is installed. Everything in
-# Harmony keeps working without it; only the two sync slots need the bridge.
-IOT = IotManager()
+# One dynamic effect at a time, streamed straight to the keyboard. Harmony
+# captures the screen and the audio itself (butler/capture.py); nothing is
+# delegated to the official driver's services.
+EFFECTS = EffectsEngine(lambda: getattr(DEV, "kb", None), reconnect=DEV.reconnect)
 
 
 def _dynamic_hint() -> dict:
+    """State of the frame stream, as returned by ``/api/effects``."""
     try:
-        state = IOT.status()
+        state = EFFECTS.status()
     except Exception as exc:  # noqa: BLE001
-        state = {"available": False, "active": None, "error": str(exc)}
-    try:
-        state["services"] = services_snapshot()
-    except Exception:  # noqa: BLE001
-        pass
+        state = {"enabled": EFFECTS.enabled, "available": False,
+                 "mode": None, "error": str(exc)}
+    state["active"] = state.get("mode")
     return state
 
 
-def _log_iot_diagnostics() -> None:
-    """Startup check: say what iot_manager is missing, if anything."""
-    if sys.stdout is None:
-        return
-    try:
-        snapshot = services_snapshot()
-    except Exception:  # noqa: BLE001
-        return
-    if not snapshot["installed"]:
-        print("[iot] iot_manager is not installed. Screen color and Music flow need "
-              "the official driver; everything else works without it.")
-        return
-    if not snapshot["manager"]["running"]:
-        print("[iot] iot_manager is installed but not running; Harmony starts it "
-              "when you pick Screen color or Music flow.")
-    missing = missing_services(snapshot)
-    if missing:
-        print("[iot] worker services not running: " + ", ".join(missing)
-              + ". Harmony starts them on demand.")
-
-
-def _start_iot_at_startup() -> None:
-    """Bring iot_manager up on launch so the effects need no manual step."""
-    try:
-        snapshot = services_snapshot(ttl=0)
-    except Exception:  # noqa: BLE001
-        return
-    if not snapshot["installed"] or snapshot["manager"]["running"]:
-        return
-    if sys.stdout is not None:
-        print("[iot] starting iot_manager …")
-    try:
-        start_manager()
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _log_iot_error(exc: Exception) -> None:
+def _log_effects_error(exc: Exception) -> None:
     """Keep the reason visible in the console that runs Harmony."""
     if sys.stderr is not None:
-        sys.stderr.write(f"[iot_manager] {exc}\n")
+        sys.stderr.write(f"[dynamic] {exc}\n")
         sys.stderr.flush()
 
 
 class dynamic_light:
-    """Pause the iot_manager frame stream while a HID write is in flight.
+    """Pause the frame stream while a HID write is in flight.
 
     ``requested`` is the effect being written now (if it is one of the sync
     slots). ``resume`` restarts whatever was running before the write, which is
@@ -254,40 +285,40 @@ class dynamic_light:
     def __init__(self, requested: str | None = None, resume: bool = False) -> None:
         self.requested = requested
         self.resume = resume
-        self.previous = IOT.active
+        self.previous = EFFECTS.active
 
     def __enter__(self):
-        if IOT.active:
+        if EFFECTS.active:
             try:
                 if self.requested or self.resume:
-                    IOT.suspend()
+                    EFFECTS.suspend()
                 else:
-                    IOT.stop()
-            except IotManagerError as exc:
-                _log_iot_error(exc)
+                    EFFECTS.stop()
+            except EffectsUnavailable as exc:
+                _log_effects_error(exc)
         return self
 
     def __exit__(self, *exc_info):
         mode = self.requested if self.requested else (
             self.previous if self.resume and not exc_info[0] else None)
         if mode:
-            # Attach to the collection Harmony is actually writing to.
+            # The firmware needs a moment between the 0x07 LED-mode write and
+            # the first sync frame; starting immediately made Screen color
+            # flicker or drop the stream over the cable.
+            time.sleep(0.25)
+            # The engine streams the frames itself, so it can attach right away
+            # (no service needs to be told which device to follow).
             kb = getattr(DEV, "kb", None)
             info = getattr(kb, "info", None)
-            if info is not None and info.pid in DONGLE_PIDS:
-                # The official app waits ~1-3 s before starting the sync
-                # feature; the 2.4G dongle needs a moment to hand the slot over
-                # to the keyboard, otherwise the first frames are dropped.
-                time.sleep(0.4)
             try:
-                IOT.start(mode, info)
-            except IotManagerError as exc:
-                _log_iot_error(exc)
+                EFFECTS.start(mode, info)
+            except EffectsUnavailable as exc:
+                _log_effects_error(exc)
         return False
 
 
 def dynamic_mode_for(mode: str) -> str | None:
-    return DYNAMIC_MODES[mode][0] if mode in DYNAMIC_MODES else None
+    return DYNAMIC_MODES.get(mode)
 
 
 def _light_from_body(mode: str, body: dict, rgb: int) -> dict:
@@ -327,6 +358,40 @@ def _side_light_from_body(mode: str, body: dict, rgb: int) -> dict:
     }
 
 
+# The firmware's 384-byte colour map sits one matrix column (6 slots) ahead of
+# the key matrix for the top row: painting slot 18 lights the key reported at
+# slot 12 (F2), and slot 78 lights F12. Measured on hardware; the rest of the
+# board maps 1:1. The editor works in layout slots, so reads and writes are
+# translated around it.
+TOP_ROW_STEP = 6
+
+
+def _colour_slot(index: int) -> int:
+    """Colour-map position for a layout slot (top row of each column shifted)."""
+    if index and index % TOP_ROW_STEP == 0 and index <= 90:
+        return index + TOP_ROW_STEP
+    return index
+
+
+def _colour_map(colors: bytes, to_layout: bool) -> bytes:
+    """Translate the colour map between device and layout slot order."""
+    out = bytearray(colors)
+    for key in LAYOUT.get("keys", []):
+        index = key.get("index")
+        if not isinstance(index, int):
+            continue
+        device = _colour_slot(index)
+        if device == index:
+            continue
+        if device * 3 + 3 > len(out) or index * 3 + 3 > len(out):
+            continue
+        if to_layout:
+            out[index * 3:index * 3 + 3] = colors[device * 3:device * 3 + 3]
+        else:
+            out[device * 3:device * 3 + 3] = colors[index * 3:index * 3 + 3]
+    return bytes(out)
+
+
 def _read_after_write(fn):
     last: Exception | None = None
     for attempt in range(3):
@@ -344,9 +409,10 @@ def _read_after_write(fn):
 def _read_or_describe(read_fn, describe) -> dict:
     """Read the light back, but never fail an already-applied write over it.
 
-    The 2.4G dongle and the sync-light slots do not always answer 0x87/0x88, and
-    the official app never verifies these writes (it just waits ~1 s). When the
-    read-back is unavailable we report the values that were written.
+    While a sync slot (Screen color / Music flow) is selected the firmware does
+    not answer 0x87/0x88, and the official app never verifies these writes
+    either (it just waits ~1 s). When the read-back is unavailable we report the
+    values that were written.
     """
     try:
         return _read_after_write(read_fn)
@@ -401,12 +467,17 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if path == "/api/status":
-                status = DEV.status(io=not IOT.active)
-                status["iotManager"] = _dynamic_hint()
+                # Reads pause the frame stream (DeviceManager.call), so the
+                # status can always come from the device instead of a cache.
+                status = DEV.status()
+                status["effects"] = _dynamic_hint()
                 self._json(status)
                 return
-            if path == "/api/iot":
+            if path == "/api/effects":
                 self._json(_dynamic_hint())
+                return
+            if path == "/api/connection":
+                self._json(DEV.connection())
                 return
             if path == "/api/meta":
                 self._json({
@@ -426,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, data)
                 return
             if path == "/api/key-colors":
-                colors = DEV.call(lambda kb: kb.get_key_colors())
+                colors = _colour_map(DEV.call(lambda kb: kb.get_key_colors()), True)
                 self._json({"data": base64.b64encode(colors).decode("ascii")})
                 return
             if path == "/api/macros":
@@ -461,9 +532,18 @@ class Handler(BaseHTTPRequestHandler):
                 DEV.close()
                 self._json(DEV.status())
                 return
+            if path == "/api/effects":
+                # Music sensitivity. Speed comes from the effect's own Speed
+                # control; this one scales how hard the bands push.
+                if "level" in body:
+                    EFFECTS.set_level(float(body["level"]))
+                if "speed" in body:
+                    EFFECTS.set_speed(int(body["speed"]))
+                self._json(_dynamic_hint())
+                return
             if path == "/api/shutdown":
                 try:
-                    IOT.stop()
+                    EFFECTS.stop()
                 except Exception:  # noqa: BLE001
                     pass
                 self._json({"ok": True})
@@ -507,8 +587,11 @@ class Handler(BaseHTTPRequestHandler):
                 DEV.call(lambda kb: kb.reset(), write=True)
                 self._json({"ok": True, "status": DEV.status()})
                 return
-            if path == "/api/iot/repair":
-                self._json(IOT.repair())
+            if path == "/api/connection":
+                mode = str(body.get("mode", "auto"))
+                DEV.set_transport(mode)
+                status = DEV.status()
+                self._json({"ok": True, **DEV.connection(), "status": status})
                 return
             self._json({"error": "Route not found"}, 404)
         except Exception as exc:  # noqa: BLE001
@@ -593,9 +676,13 @@ class Handler(BaseHTTPRequestHandler):
         mode = body.get("mode", "LightAlwaysOn")
         dynamic = dynamic_mode_for(mode)
         target = dynamic or self._other_dynamic("sideLight")
-        # The read-back has to happen inside the pause too: iot_manager streams
-        # 0x0F frames on the same interface and would answer the 0x87 read
-        # instead of the firmware, which then looks like a write failure.
+        if dynamic:
+            # The firmware's Speed value does not reach Harmony's own frame
+            # stream, so map it onto the music response (slow <-> smooth).
+            EFFECTS.set_speed(int(body.get("speed", 2)))
+        # The read-back has to happen inside the pause too: while the effect
+        # stream writes frames on the same interface the firmware does not
+        # answer the 0x87 read, which then looks like a write failure.
         with dynamic_light(target):
             DEV.call(lambda kb: kb.set_light(
                 mode,
@@ -613,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
                     lambda: _light_from_body(mode, body, int(rgb)))
         if isinstance(getattr(DEV, "last_status", None), dict):
             DEV.last_status["light"] = light
-        return {"ok": True, "light": light, "iotManager": _dynamic_hint()}
+        return {"ok": True, "light": light, "effects": _dynamic_hint()}
 
     def _set_key_colors(self, body: dict) -> dict:
         try:
@@ -631,14 +718,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Cannot change an unknown position")
 
         def apply(kb):
-            current = kb.get_key_colors()
+            current = _colour_map(kb.get_key_colors(), True)
             if current != original:
                 raise ValueError("The keyboard colors changed. Read them again before applying.")
             light = kb.get_light()
             if light is None:
                 raise HidError("Could not read the current lighting mode")
-            kb.set_key_colors(edited)
-            if kb.get_key_colors()[:378] != edited[:378]:
+            kb.set_key_colors(_colour_map(edited, False))
+            if _colour_map(kb.get_key_colors(), True)[:378] != edited[:378]:
                 raise HidError("The read-back does not match the colours that were sent")
             kb.set_light("LightUserPicture", brightness=light["brightness"], speed=light["speed"], option=0)
             actual = kb.get_light()
@@ -656,6 +743,8 @@ class Handler(BaseHTTPRequestHandler):
         mode = body.get("mode", "LightAlwaysOn")
         dynamic = dynamic_mode_for(mode)
         target = dynamic or self._other_dynamic("light")
+        if dynamic:
+            EFFECTS.set_speed(int(body.get("speed", 2)))
         with dynamic_light(target):
             DEV.call(lambda kb: kb.set_side_light(
                 mode,
@@ -673,7 +762,7 @@ class Handler(BaseHTTPRequestHandler):
                     lambda: _side_light_from_body(mode, body, int(rgb)))
         if isinstance(getattr(DEV, "last_status", None), dict):
             DEV.last_status["sideLight"] = side_light
-        return {"ok": True, "sideLight": side_light, "iotManager": _dynamic_hint()}
+        return {"ok": True, "sideLight": side_light, "effects": _dynamic_hint()}
 
     def _settings(self, body: dict) -> dict:
         if "profile" in body:
@@ -911,9 +1000,26 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8737)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--replace", action="store_true",
+                        help="stop a running Harmony and take over the port "
+                             "(default: just reopen its window)")
     args = parser.parse_args(argv)
 
     port = args.port
+
+    # A running Harmony is already animating the effects. Launching again
+    # (double-clicking the exe, pressing the launcher) must only bring its
+    # window back, never kill the stream: the screen/music effects live in it.
+    if not args.replace and _port_in_use(args.host, port):
+        running, _pid = _probe_harmony(args.host, port)
+        if running:
+            url = f"http://{args.host}:{port}/"
+            if sys.stdout is not None:
+                print(f"Harmony is already running; opening {url}")
+            if not args.no_browser:
+                open_ui(url)
+            return 0
+
     # Claim the requested port: replace a previous Harmony on it instead of
     # drifting to the next one.
     _reclaim_port(args.host, port)
@@ -934,8 +1040,8 @@ def main(argv=None):
     url = f"http://{args.host}:{port}/"
     if sys.stdout is not None:
         print(f"Harmony listening on {url}")
-    _log_iot_diagnostics()
-    threading.Thread(target=_start_iot_at_startup, daemon=True).start()
+        print("[effects] Screen color and Music flow are captured and streamed by "
+              "Harmony itself; it talks to the keyboard over USB HID only.")
     if not args.no_browser:
         threading.Timer(0.6, lambda: open_ui(url)).start()
     try:
@@ -944,7 +1050,7 @@ def main(argv=None):
         print("\nClosing…")
     finally:
         try:
-            IOT.stop()
+            EFFECTS.stop()
         except Exception:  # noqa: BLE001
             pass
         DEV.close()
