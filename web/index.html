@@ -59,6 +59,7 @@
       <button id="reconnectBtn" class="ghost small">Reconnect</button>
       <button id="shutdownBtn" class="ghost small">Quit Harmony</button>
       <p class="hint">Close the official driver before applying changes</p>
+      <div class="sidebar-version">Harmony <span id="appVersion">v—</span></div>
     </div>
   </aside>
 
@@ -739,9 +740,22 @@
 
         <div class="card">
           <div class="card-head">
+            <h3>Startup</h3>
+            <span id="startupState" class="muted" role="status">Reading…</span>
+          </div>
+          <label class="field check-field">
+            <input type="checkbox" id="startupEnabled">
+            <span>Start Harmony with Windows</span>
+          </label>
+          <small class="muted" id="startupHint">Harmony starts in the background so the dynamic effects keep running. Launch Harmony again to open this window.</small>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <h3>Information</h3>
           </div>
           <dl class="kv compact">
+            <div><dt>Harmony</dt><dd id="infoVersion">—</dd></div>
             <div><dt>Product</dt><dd id="infoProduct">—</dd></div>
             <div><dt>VID / PID</dt><dd id="infoVidPid">—</dd></div>
             <div><dt>USB version</dt><dd id="infoUsb">—</dd></div>
