@@ -36,8 +36,10 @@
 
 > **Language and themes:** the UI is English-only and uses a single cream-and-ink palette defined in `web/style.css`. There is no `i18n` or theme picker; local preferences (light presets, screen playback, reactive wave and macro names) are stored in `localStorage` with the prefix `harmony.`.
 
-**Date:** 2026-11-17  
-**Status:** v1.2.1 functional, tested against the physical keyboard.  
+> **Screen upload over 2.4G (fixed 2026-12-15):** the receiver never hands over the `A5 01` ready reply the cable returns. Right after the header it reports `canRead` once and the `0xFC` fetch gives back an **echo of the header we sent** (`A5 00 01 00 00 80 00 D9`), so the old check `resp[1] == 1` failed and every wireless upload ended in *"Could not confirm the write … The screen did not confirm the image"* while the cable worked. `Keyboard._screen_start` now sends the header **once** (`0xA5` clears the screen on arrival — re-sending it on each retry wiped the display) and, on the receiver, accepts the echo, repeating `0xFE 0x40` before the `0xFC` fetch. Verified with a real 128×128 image over the dongle. Details: `docs/PROTOCOL.md` §4.8.
+
+**Date:** 2026-12-15  
+**Status:** v1.2.2 functional, tested against the physical keyboard.  
 **For:** the next agent or collaborator who continues the project.
 
 ---
@@ -274,7 +276,8 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 - [x] Read the key matrix.
 - [x] Remap Esc → A → Esc and verify.
 - [x] Reset a key.
-- [x] Upload a full 128×128 image (32 KB, ~2.8 s).
+- [x] Upload a full 128×128 image (32 KB, ~2.8 s over the cable).
+- [x] Image upload over the 2.4G dongle (128×128 still, verified 2026-12-15; the receiver confirms with an echo of the header, ~30 s per frame).
 - [x] GIF decoding and animated browser preview (3-frame test).
 - [x] Multi-frame `0xA5` + `0x25` packets tested with mocks.
 - [x] GIF playback on the physical screen (3 frames; it animates).
@@ -355,6 +358,7 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 - The layer is enabled only when the PID is a dongle one and, if the `0xF7` does not respond (a dongle without this protocol), it falls back to the direct path.
 - **Reads over the receiver work, and need two extra reports.** Decoded from the loopback capture of the official stack (`hid.HidService`, `PID_5052`): after opening the dongle, send `0xF6 0x0A` once (without it `canRead` stays `0` forever), then for every read send the command, poll `0xF7`, and once it reports a queued report send **`0xFC`** and read the reply. Without `0xFC` the receiver keeps answering with its own status frame (`00 53 00 00 01 …`), which is why reads looked impossible. Implemented as `_dongle_probe` / `_read_reply` in `butler/core.py`.
 - **Bulk reads are cable-only.** `0x8C` (colour map), `0x8A` (key matrix) and `0x8B` (macro pages) are never requested over the receiver in the official stack either; the dongle answers them with its status frame. `Keyboard.get_key_colors/get_matrix/get_macro` detect that and raise a message telling the user to connect the cable. `0x80` (RF version) is likewise unanswered; `0xAD` (OLED/flash) is answered (zeros while the keyboard sleeps, values once it wakes).
+- **The screen upload confirms differently on each link.** The cable returns `A5 01`; the receiver returns an echo of the header we sent. `_screen_start` sends the header once (it clears the screen as soon as it arrives) and accepts the echo only when the transport is the dongle. A wireless 128×128 still takes ~30 s because every `0x25` chunk still goes through `0xFE 0x40` + the `0xF7` poll; the streamed `0x0D`/`0x0E` frames show the receiver accepts back-to-back reports, so the chunks can probably skip the poll too (not done yet: it needs a verified upload to prove no chunk is dropped).
 - **Timing captured from qmk.top:** after writing the LED mode it waited **~3 s** before attaching its dynamic feature. That delay was an artefact of `iot_manager`; Harmony streams the frames itself and starts immediately.
 - The light read can fail over 2.4G or in a sync slot; `_read_or_describe` (`server.py`) no longer aborts an applied write and returns the values that were sent (the official driver does not verify either). The strip side (`_set_side_light`) no longer re-reads when the mode is dynamic, just like the main light.
 - Diagnostic visible in the app (needed in the `.exe`, without a console): Overview shows the **Dynamic effects** row (`ready`/`screen · streaming · 12.0 fps`/`music · paused`/error) and the reason with a *toast* when a capture source cannot be opened. `GET /api/effects` and `status.effects` give the same detail.

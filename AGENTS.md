@@ -55,6 +55,6 @@ A new instance **reclaims the port** instead of skipping to the next one: if `/a
 5. UX improvements and tests.
 6. Sign `Harmony.exe` if it is distributed.
 
-Done in the 2.4G round: `0xF6 0x0A` arm + `0xFC` fetch make reads work over the receiver; bulk reads (`0x8A`/`0x8B`/`0x8C`) are cable-only; the per-key colour map is one column ahead for the top row (`butler/server.py::_colour_slot`); image upload waits for the `A5 01` reply through the dongle path.
+Done in the 2.4G round: `0xF6 0x0A` arm + `0xFC` fetch make reads work over the receiver; bulk reads (`0x8A`/`0x8B`/`0x8C`) are cable-only; the per-key colour map is one column ahead for the top row (`butler/server.py::_colour_slot`); the image upload is confirmed differently on each link — the receiver never hands over `A5 01`, it echoes our own header, so the header is sent once and the echo is accepted there (cable keeps the strict check).
 
 Implementation details and protocol pitfalls are in `HANDOFF.md` and `docs/PROTOCOL.md`.

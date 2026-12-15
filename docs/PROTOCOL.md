@@ -253,6 +253,15 @@ The screen is 128×128 and the model uses `mode: "16"` (RGB565).
 
 The driver only uses the first 19 bytes. `right`/`bottom` are the *exclusive* rectangle of the area with non-black pixels. The response must have `resp[0] == 0xA5` and `resp[1] == 1`; it is retried up to 10 times with 100 ms.
 
+**Over the 2.4G receiver the acknowledgement is different** (measured on hardware, 2026-12-15). The keyboard's `A5 01` is never handed over: right after the header the receiver reports `canRead` once and the `0xFC` fetch returns an **echo of the header that was just sent** — for a full-frame 128×128 header, `A5 00 01 00 00 80 00 D9` (byte 1 is the frame index we sent, not a ready flag). Requiring `resp[1] == 1` there made every wireless upload fail, while the cable worked.
+
+Two rules follow, both implemented in `Keyboard._screen_start`:
+
+- **Send the header once.** `0xA5` is acted on immediately: it clears the screen and waits for pixels. Re-sending it on each retry (the old behaviour) restarts the transfer and wipes the display again, so a failed wireless upload left a blank screen.
+- **On the receiver, accept the echo** (`resp[0] == 0xA5`) as the go-ahead, repeat `0xFE 0x40` before the `0xFC` fetch (without it the receiver answers with its own status frame), and keep the strict `A5 01` check on the cable. Budget: 2.5 s (`SCREEN_READY_SECONDS`).
+
+Verified: a 128×128 still uploads correctly over the dongle through `POST /api/screen/image` (32 768 bytes, ~30 s because every `0x25` chunk still carries the full handshake).
+
 2. **Data** (`Bit7`), in 56-byte chunks:
 
 ```

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kaiizu/openkey/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.2.1-2ea44f?style=flat-square"></a>
+  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.2.2-2ea44f?style=flat-square"></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="UI" src="https://img.shields.io/badge/UI-vanilla%20JS-F7DF1E?style=flat-square&logo=javascript&logoColor=black">
@@ -27,10 +27,10 @@ Harmony is a lightweight, local alternative to the official driver for the **Att
 ## Download
 
 <p align="center">
-  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/download/latest/Harmony-v1.2.1.zip"><img alt="Download Harmony" src="https://img.shields.io/badge/Download-Harmony%20for%20Windows-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
+  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest/download/Harmony.zip"><img alt="Download Harmony" src="https://img.shields.io/badge/Download-Harmony%20for%20Windows-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
 </p>
 
-- Download `Harmony-v1.2.1.zip` from [Releases](https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest).
+- Download `Harmony.zip` from [Releases](https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest). The link always points at the newest release, and the asset name never changes, so it keeps working after every version.
 - Extract the **whole folder**. Do not move `Harmony.exe` away from `_internal`.
 - Run `Harmony.exe`. Windows SmartScreen may ask for confirmation because the binary is not signed.
 
@@ -170,6 +170,7 @@ Drag an image or GIF. Harmony scales it to 128×128, converts it to RGB565 and s
 
 - Tested against the physical keyboard over USB and through the **2.4G dongle**; **Bluetooth** is not supported.
 - Harmony reads the current configuration over both links (profile, report rate, debounce, main and side lighting, key options and sleep timers); over the wireless receiver the only value not reported is the **RF version**.
+- **Images and GIFs upload over both links.** The 2.4G receiver confirms the upload differently from the cable (it echoes the start header instead of answering `A5 01`), and Harmony handles both; wired is still faster because each data packet keeps the full wireless handshake.
 - **Screen color** and **Music flow** are captured and streamed by Harmony itself, so they work without the official driver installed. If a capture source cannot be opened (for example no active audio output for the loopback) the slot stays idle: a dim white frame or static bars, and Overview reports the reason.
 - No firmware update or USB recovery path is implemented.
 - The **Fn** key has a fixed red charging LED; it is not RGB and cannot be controlled by software.

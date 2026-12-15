@@ -98,6 +98,10 @@ CMD_SCREEN_COLOR = 0x0E         # one RGB triple
 DONGLE_CHANNEL_MUSIC = 0x16     # 0xFE 0x16 precedes every 0x0D over 2.4G
 DONGLE_CHANNEL_SCREEN = 0x08    # 0xFE 0x08 precedes every 0x0E over 2.4G
 
+# How long the 0xA5 header waits for the screen to say it is ready. The official
+# driver polls ten times with 100 ms; the receiver answers on the first poll.
+SCREEN_READY_SECONDS = 2.5
+
 
 def encode_music_flow(levels, dongle: bool = False) -> bytes:
     """Encode 42 band levels into the 64-byte payload of a 0x0D report.
@@ -758,7 +762,26 @@ class Keyboard:
     def _screen_start(self, data_len: int, left: int, top: int, right: int,
                       bottom: int, frame: int = 0, frames: int = 1,
                       delay: int = 0) -> None:
-        """Send the 0xA5 header that prepares one frame or an animation."""
+        """Send the 0xA5 header that prepares one frame or an animation.
+
+        The acknowledgement is the only exchange that behaves differently on the
+        two transports:
+
+        * **Cable** — the feature report holds ``A5 01`` (ready) and the pixels
+          can follow immediately.
+        * **2.4G receiver** — ``A5 01`` is never handed over. Right after the
+          header the receiver reports ``canRead`` once and the ``0xFC`` fetch
+          returns an **echo of the header we just sent** (``A5 00 01 ...``,
+          measured on hardware), so a check on byte 1 can never pass over the
+          dongle. That is what made every wireless upload fail with "the screen
+          did not confirm the image" while the cable worked.
+
+        Two consequences, both fixed here: the header is sent **once** (every
+        repeat restarts the transfer and clears the screen again, which is also
+        why a failed wireless upload left a blank display), and on the receiver
+        the echo counts as the go-ahead. The cable keeps the strict ``A5 01``
+        check it has always used.
+        """
         meta = bytearray(64)
         meta[0] = 165
         meta[1] = frame & 0xFF          # currentFrame
@@ -780,16 +803,45 @@ class Keyboard:
         meta[18] = 0
 
         ready = False
-        for _ in range(10):
-            # The readiness reply must be fetched from the 2.4G receiver; a
-            # plain feature read only returns the receiver's status frame.
-            r = self.cmd(meta, bit=7, delay=0.1, retries=0, expect=ANY_REPLY)
-            if r and len(r) > 1 and r[0] == 165 and r[1] == 1:
-                ready = True
-                break
-            sleep_ms(100)
+        with self.lock:
+            self._send(meta, 7)
+            deadline = time.monotonic() + SCREEN_READY_SECONDS
+            while time.monotonic() < deadline:
+                if not getattr(self, "dongle", False):
+                    reply = self._read(0.05)
+                    if len(reply) > 1 and reply[0] == 165 and reply[1] == 1:
+                        ready = True
+                        break
+                    continue
+                # Receiver: poll 0xF7 and fetch the queued report with 0xFC.
+                self._raw_send((DONGLE_CMD_STATUS,))
+                sleep_ms(10)
+                status = self._raw_read()
+                if not status:
+                    continue
+                if len(status) > 1 and status[0] == 165:
+                    ready = True                  # the reply arrived directly
+                    break
+                if status[0] != 1:                # canRead still 0
+                    sleep_ms(20)
+                    continue
+                # The channel select has to be repeated before the fetch: without
+                # the 0xFE 0x40 poke the receiver answers with its own status.
+                self._raw_send((DONGLE_CMD_POKE, DONGLE_POKE_ARG))
+                sleep_ms(5)
+                self._raw_send((DONGLE_CMD_FETCH,))
+                sleep_ms(10)
+                reply = self._raw_read()
+                if len(reply) > 1 and reply[0] == 165:
+                    ready = True                  # A5 01 (cable) or the echo
+                    break
+                sleep_ms(20)
         if not ready:
-            raise HidError("The screen did not confirm the image (is it disconnected?)")
+            raise HidError(
+                "The screen did not confirm the upload. The header was sent, so "
+                "the screen may be blank until the next successful upload. Over "
+                "the 2.4G receiver, keep the keyboard in range and press a key to "
+                "wake it before uploading again.")
 
     def _screen_frame(self, data: bytes, frame: int, frames: int, delay: int) -> None:
         """Send one 0x25 frame, split into 56-byte chunks."""

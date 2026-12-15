@@ -495,7 +495,7 @@ def _read_or_describe(read_fn, describe) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Harmony/1.2.1"
+    server_version = "Harmony/1.2.2"
 
     def log_message(self, fmt, *args):  # noqa: D401
         # Keep the console useful but not noisy. pythonw has no stderr, and
