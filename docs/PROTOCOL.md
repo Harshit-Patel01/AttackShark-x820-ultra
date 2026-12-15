@@ -262,6 +262,8 @@ Two rules follow, both implemented in `Keyboard._screen_start`:
 
 Verified: a 128×128 still uploads correctly over the dongle through `POST /api/screen/image` (32 768 bytes, ~30 s because every `0x25` chunk still carries the full handshake).
 
+**Do not try to speed the chunks up by dropping that handshake.** On 2026-12-15 the chunks were streamed like the sync frames (`0xFE 0x40` + raw report, ~0.4 ms each, 30 s → 1.5 s for a still). The receiver dropped reports: the still looked correct, but a GIF came out with dead/overlaid frames — one lost report loses a whole frame. Gating each chunk on `canSend` (5 ms poll, 4 tries) did not fix it either. The handshake stays; the UI warns before a wireless upload and suggests the cable (`GET /api/connection` returns `link`: `wired` / `wireless`).
+
 2. **Data** (`Bit7`), in 56-byte chunks:
 
 ```

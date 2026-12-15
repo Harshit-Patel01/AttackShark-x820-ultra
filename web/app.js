@@ -124,12 +124,13 @@ function minutes(seconds) {
   return Math.max(0, Math.round((Number(seconds) || 0) / 60));
 }
 
-function confirmDialog(title, text, okLabel = "Continue") {
+function confirmDialog(title, text, okLabel = "Continue", tone = "danger") {
   return new Promise((resolve) => {
     const dlg = $("#confirmDialog");
     $("#confirmTitle").textContent = title;
     $("#confirmText").textContent = text;
     $("#confirmOk").textContent = okLabel;
+    $("#confirmOk").className = tone;
     const onClose = () => {
       dlg.removeEventListener("close", onClose);
       resolve(dlg.returnValue === "ok");
@@ -1533,14 +1534,34 @@ function toBase64(u8) {
   return btoa(s);
 }
 
+async function confirmWirelessUpload() {
+  let link = "unknown";
+  try {
+    link = (await api("/api/connection"))?.link || "unknown";
+  } catch { /* never block an upload because the link could not be read */ }
+  if (link !== "wireless") return link;
+  const ok = await confirmDialog(
+    "Wireless upload is slow",
+    "Over the 2.4G receiver a 128×128 frame takes about 30 seconds, so an animation can take several minutes. The USB cable uploads the same image in a few seconds. Upload over the 2.4G receiver anyway?",
+    "Upload anyway",
+    "primary",
+  );
+  return ok ? link : null;
+}
+
 async function uploadImage() {
   if (!state.image) return;
   const img = state.image;
+  const link = await confirmWirelessUpload();
+  if (!link) return;
   const btn = $("#uploadImage");
   const bar = $("#uploadProgress");
   const fill = bar.querySelector("span");
   const totalBytes = img.frames.reduce((sum, frame) => sum + frame.length, 0);
-  const estimated = Math.max(3, totalBytes / 12000);
+  // The receiver relays a report at a time, so it is an order of magnitude
+  // slower than the cable; keep the progress bar honest for both.
+  const bytesPerSecond = link === "wireless" ? 1000 : 12000;
+  const estimated = Math.max(3, totalBytes / bytesPerSecond);
   const started = performance.now();
   if (uploadTimer) clearInterval(uploadTimer);
   btn.disabled = true;

@@ -181,7 +181,10 @@ class DeviceManager:
                        "press a key to wake the receiver and try again.")
 
     def connection(self) -> dict:
-        return {"mode": self.transport, "route": self.route}
+        kb = self.kb
+        link = "unknown" if kb is None else (
+            "wireless" if getattr(kb, "dongle", False) else "wired")
+        return {"mode": self.transport, "route": self.route, "link": link}
 
     def set_transport(self, mode: str) -> dict:
         if mode not in ("auto", "direct"):

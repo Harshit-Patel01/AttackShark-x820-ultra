@@ -170,7 +170,7 @@ Drag an image or GIF. Harmony scales it to 128×128, converts it to RGB565 and s
 
 - Tested against the physical keyboard over USB and through the **2.4G dongle**; **Bluetooth** is not supported.
 - Harmony reads the current configuration over both links (profile, report rate, debounce, main and side lighting, key options and sleep timers); over the wireless receiver the only value not reported is the **RF version**.
-- **Images and GIFs upload over both links.** The 2.4G receiver confirms the upload differently from the cable (it echoes the start header instead of answering `A5 01`), and Harmony handles both; wired is still faster because each data packet keeps the full wireless handshake.
+- **Images and GIFs upload over both links.** The 2.4G receiver confirms the upload differently from the cable (it echoes the start header instead of answering `A5 01`), and Harmony handles both. Wireless uploads are much slower — about 30 seconds per frame, because every data packet keeps the receiver's per-packet handshake — so Harmony warns before starting one and points to the cable, which uploads the same image in a few seconds.
 - **Screen color** and **Music flow** are captured and streamed by Harmony itself, so they work without the official driver installed. If a capture source cannot be opened (for example no active audio output for the loopback) the slot stays idle: a dim white frame or static bars, and Overview reports the reason.
 - No firmware update or USB recovery path is implemented.
 - The **Fn** key has a fixed red charging LED; it is not RGB and cannot be controlled by software.
