@@ -38,8 +38,10 @@
 
 > **Screen upload over 2.4G (fixed 2026-12-15):** the receiver never hands over the `A5 01` ready reply the cable returns. Right after the header it reports `canRead` once and the `0xFC` fetch gives back an **echo of the header we sent** (`A5 00 01 00 00 80 00 D9`), so the old check `resp[1] == 1` failed and every wireless upload ended in *"Could not confirm the write … The screen did not confirm the image"* while the cable worked. `Keyboard._screen_start` now sends the header **once** (`0xA5` clears the screen on arrival — re-sending it on each retry wiped the display) and, on the receiver, accepts the echo, repeating `0xFE 0x40` before the `0xFC` fetch. Verified with a real 128×128 image over the dongle. Wireless uploads stay slow (~30 s per frame — the per-chunk handshake cannot be dropped without losing frames), so the Screen tab warns before a wireless upload and points to the cable. Details: `docs/PROTOCOL.md` §4.8.
 
+> **Version and startup (1.2.3):** the running version is served by `/api/meta` and `/api/ping`, shown in the sidebar footer and in Settings → Information. Settings → Startup writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Harmony` = `"<exe>" --no-browser`, so the entry appears in Windows Task Manager → Startup apps; switching it off deletes the value, which removes the entry from that list completely. The command starts Harmony hidden (the server keeps the dynamic effects streaming) and launching Harmony again only brings the window back. When the stored command points at another copy, the Settings row says so (`stale`) and toggling it rewrites the entry.
+
 **Date:** 2026-12-15  
-**Status:** v1.2.2 functional, tested against the physical keyboard.  
+**Status:** v1.2.3 functional, tested against the physical keyboard.  
 **For:** the next agent or collaborator who continues the project.
 
 ---
@@ -199,13 +201,15 @@ All routes are local and return JSON.
 
 | Method | Route | Body / parameters | Description |
 | --- | --- | --- | --- |
-| GET | `/api/ping` | — | `{ok,app:"Harmony",pid}` (identifies the instance). |
+| GET | `/api/ping` | - | `{ok,app:"Harmony",version,pid}` (identifies the instance). |
 | GET | `/api/status` | — | Full keyboard state. |
 | GET | `/api/effects` | — | Dynamic effect state: `{enabled, available, mode, active, suspended, frames, fps, speed, level, bands/rgb}`. `mode`/`active` = `screen`, `music` or `null`. |
 | POST | `/api/effects` | `{level?, speed?}` | Music sensitivity (`level` 0.25–2.0, default 1.0) and response speed (0–4). Returns the same state; no HID traffic. |
-| GET | `/api/connection` | — | Connection settings: `{mode, route}` (`mode` = `auto`/`direct`, `route` = always `direct`). |
-| POST | `/api/connection` | `{mode}` | Switch between rescan and fail-fast, then reconnect; returns `{ok, mode, route, status}`. |
-| GET | `/api/meta` | — | Light modes, report rates, systems. |
+| GET | `/api/connection` | - | Connection settings: `{mode, route, link}` (`mode` = `auto`/`direct`, `route` = always `direct`, `link` = `wired`/`wireless`/`unknown`). |
+| POST | `/api/connection` | `{mode}` | Switch between rescan and fail-fast, then reconnect; returns `{ok, mode, route, link, status}`. |
+| GET | `/api/startup` | - | `{enabled, command, current, stale, error?}` for the per-user Run entry. |
+| POST | `/api/startup` | `{enabled}` | Add (`true`) or delete (`false`) the startup entry; returns the same state. |
+| GET | `/api/meta` | - | Version, light modes, report rates, systems. |
 | GET | `/api/layout` | — | Generated physical layout. |
 | GET | `/api/keycodes` | — | Remap targets. |
 | GET | `/api/keys?profile=0&layer=0` | — | Decoded matrix + current binding. |
@@ -412,6 +416,7 @@ The complete reference is in `docs/PROTOCOL.md`. The essentials:
 - `EffectsEngine.start(mode)` / `stop()` / `suspend()` (`butler/dynamics.py`): captures the screen or the audio and writes frames. `dynamic_light` in `server.py` pauses the active engine during HID writes and resumes it afterwards.
 - `Keyboard.send_images(frames, left, top, right, bottom, delay)` sends a single `0xA5` with `frameNum=N` and then `N` `0x25` sequences; `send_image` is the `N=1` case. The `delay` is in milliseconds (the UI clamps it to 20–255).
 - `Keyboard.set_screen_playback(auto_cycle, seconds)` uses `0x2F`: `0` keeps the page and `1` rotates pages every N seconds. `_screen_image` calls it with `false` when `pin` is not disabled.
+- `POST /api/light` / `POST /api/side-light` accept `keepColor`: the server reads the current light inside the same paused session and reuses its `rgb`, so picking an effect (or moving brightness/speed, or toggling dazzle) never repaints the keyboard with whatever the colour picker shows — the picker can be stale after the colour was changed on the keyboard itself. The UI sends it for the effect selector, dazzle and the sliders, and omits it for an explicit colour change. The read-back then mirrors the real colour into the form.
 - The UI applies lighting automatically: `bindLightForm()` stores one applier per prefix (`main`/`side`) in `lightAppliers`; the sliders wait for `change`, the effect and *dazzle* write instantly and the color picker uses a 320 ms debounce. There is a toast only on error.
 - `get_macro`/`set_macro` use `0x8B` (4 pages of 64 bytes) and `0x0B` (pages of 56 bytes). `encode_macro`/`decode_macro` live in `butler/core.py`.
 - The Fn key is blocked in `server.py` (`_set_key`) and in the UI (`remappable=false`).

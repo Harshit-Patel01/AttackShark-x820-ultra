@@ -895,12 +895,15 @@ function bindLightForm(prefix, resetBtn) {
   let sequence = 0;
   let lastMode = mode.value;
 
-  async function apply() {
+  async function apply(keepColor = false) {
     if (applying) { pending = true; return; }
     applying = true;
     const request = ++sequence;
     try {
-      const data = await api(isSide ? "/api/side-light" : "/api/light", { method: "POST", body: readLightForm(prefix) });
+      const data = await api(isSide ? "/api/side-light" : "/api/light", {
+        method: "POST",
+        body: { ...readLightForm(prefix), keepColor },
+      });
       const light = isSide ? data.sideLight : data.light;
       // Only mirror the read-back when nothing newer is queued, so a slow reply
       // cannot bounce the form back to the previous effect.
@@ -922,32 +925,35 @@ function bindLightForm(prefix, resetBtn) {
     }
   }
 
-  function schedule(delay = 220) {
+  function schedule(delay = 220, keepColor = false) {
     clearTimeout(timer);
-    timer = setTimeout(apply, delay);
+    timer = setTimeout(() => apply(keepColor), delay);
   }
 
   lightAppliers[prefix] = apply;
 
-  // Sliders: preview while dragging, write once the value settles.
+  // Sliders: preview while dragging, write once the value settles. The colour
+  // on the keyboard is kept: moving brightness or speed must not repaint it with
+  // whatever the picker happens to show.
   for (const [input, out] of [[bright, brightOut], [speed, speedOut]]) {
     input.addEventListener("input", () => {
       out.textContent = input.value;
       updateLightPreview(prefix);
     });
-    input.addEventListener("change", () => schedule(60));
+    input.addEventListener("change", () => schedule(60, true));
   }
 
-  // Effect and toggles: apply as soon as they are picked.
+  // Effect and toggles: apply as soon as they are picked, keeping the keyboard's
+  // own colour (keepColor) instead of the one selected in the picker.
   mode.addEventListener("change", () => {
     primeMusicPattern(prefix, lastMode, mode.value);
     lastMode = mode.value;
     updateLightPreview(prefix);
-    apply();
+    apply(true);
   });
   (isSide ? $("#sideDazzle") : $("#mainDazzle")).addEventListener("change", () => {
     updateLightPreview(prefix);
-    apply();
+    apply(true);
   });
 
   // Colour pickers fire continuously while dragging, so debounce those.
@@ -2512,6 +2518,44 @@ function renderRateButtons(current) {
 function bindSettings() {
   $("#debounce").addEventListener("input", () => { $("#debounceOut").textContent = $("#debounce").value; });
 
+  // Startup entry: a per-user Run value, so Windows lists it in Task Manager →
+  // Startup apps and removing it takes the entry away entirely.
+  async function refreshStartup() {
+    const box = $("#startupEnabled");
+    const out = $("#startupState");
+    if (!box || !out) return;
+    try {
+      const s = await api("/api/startup");
+      box.checked = !!s.enabled;
+      out.classList.toggle("err", !!s.error || !!s.stale);
+      if (s.error) out.textContent = "Unavailable";
+      else if (!s.enabled) out.textContent = "Disabled";
+      else out.textContent = s.stale ? "Entry points to an older copy" : "Enabled";
+      out.title = s.enabled ? s.current : (s.command || "");
+    } catch (err) {
+      out.textContent = "Unavailable";
+      out.classList.add("err");
+      out.title = err.message;
+    }
+  }
+
+  $("#startupEnabled")?.addEventListener("change", async () => {
+    const box = $("#startupEnabled");
+    const wanted = box.checked;
+    box.disabled = true;
+    try {
+      await api("/api/startup", { method: "POST", body: { enabled: wanted } });
+      toast(wanted ? "Harmony will start with Windows." : "Startup entry removed.", "ok");
+    } catch (err) {
+      box.checked = !wanted;
+      toast(err.message, "err", "Could not change startup");
+    } finally {
+      box.disabled = false;
+      refreshStartup();
+    }
+  });
+  refreshStartup();
+
   $("#applyPerf").addEventListener("click", async () => {
     const btn = $("#applyPerf");
     setButtonBusy(btn, true, "Applying…");
@@ -2592,6 +2636,9 @@ async function boot() {
     state.meta = meta;
     state.layout = layout;
     state.keycodes = keycodes;
+    const version = meta.version ? `v${meta.version}` : "v—";
+    if ($("#appVersion")) $("#appVersion").textContent = version;
+    if ($("#infoVersion")) $("#infoVersion").textContent = version;
     buildLightPreview();
     buildHeroKeyboard();
     fillModeSelect($("#mainMode"), meta.lightModes);

@@ -32,6 +32,63 @@ else:
     ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 
+VERSION = "1.2.3"
+
+# --------------------------------------------------------------- Windows startup
+# Per-user Run key: the entry shows up in Task Manager → Startup apps as
+# "Harmony", and deleting the value is what removes it from that list again.
+STARTUP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+STARTUP_NAME = "Harmony"
+
+
+def startup_command() -> str:
+    """The command Windows runs at logon.
+
+    Harmony is a local server that also keeps the dynamic effects streaming, so it
+    starts without a browser window: the keyboard keeps animating and launching
+    Harmony again only brings the existing window back.
+    """
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --no-browser'
+    python = Path(sys.executable)
+    pythonw = python.with_name("pythonw.exe")
+    launcher = str(pythonw) if pythonw.is_file() else str(python)
+    return f'"{launcher}" "{ROOT / "run.py"}" --no-browser'
+
+
+def startup_state() -> dict:
+    import winreg
+    command = startup_command()
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY) as key:
+            current, _ = winreg.QueryValueEx(key, STARTUP_NAME)
+    except FileNotFoundError:
+        return {"enabled": False, "command": command, "current": None, "stale": False}
+    except OSError as exc:
+        return {"enabled": False, "command": command, "current": None,
+                "stale": False, "error": str(exc)}
+    current = str(current)
+    return {"enabled": True, "command": command, "current": current,
+            "stale": current != command}
+
+
+def set_startup(enabled: bool) -> dict:
+    import winreg
+    if enabled:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, STARTUP_KEY, 0,
+                                winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, STARTUP_NAME, 0, winreg.REG_SZ, startup_command())
+    else:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_KEY, 0,
+                                winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, STARTUP_NAME)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ValueError(f"Could not remove the startup entry: {exc}") from exc
+    return startup_state()
+
 
 def _read_json(path: Path, default):
     try:
@@ -498,7 +555,7 @@ def _read_or_describe(read_fn, describe) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Harmony/1.2.2"
+    server_version = f"Harmony/{VERSION}"
 
     def log_message(self, fmt, *args):  # noqa: D401
         # Keep the console useful but not noisy. pythonw has no stderr, and
@@ -552,8 +609,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/connection":
                 self._json(DEV.connection())
                 return
+            if path == "/api/startup":
+                self._json(startup_state())
+                return
             if path == "/api/meta":
                 self._json({
+                    "version": VERSION,
                     "lightModes": [{"name": n, "label": LIGHT_LABELS.get(n, n)}
                                   for n in LIGHT_MODES if n != "LightMusicFollow3"],
                     "sideLightModes": [{"name": n, "label": LIGHT_LABELS.get(n, n)} for n in SIDE_LIGHT_MODES],
@@ -589,7 +650,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self._keys(profile, layer))
                 return
             if path == "/api/ping":
-                self._json({"ok": True, "app": "Harmony", "pid": os.getpid()})
+                self._json({"ok": True, "app": "Harmony", "version": VERSION,
+                            "pid": os.getpid()})
                 return
             self._static(path)
         except Exception as exc:  # noqa: BLE001
@@ -665,6 +727,9 @@ class Handler(BaseHTTPRequestHandler):
                 DEV.set_transport(mode)
                 status = DEV.status()
                 self._json({"ok": True, **DEV.connection(), "status": status})
+                return
+            if path == "/api/startup":
+                self._json({"ok": True, **set_startup(bool(body.get("enabled")))})
                 return
             self._json({"error": "Route not found"}, 404)
         except Exception as exc:  # noqa: BLE001
@@ -746,6 +811,12 @@ class Handler(BaseHTTPRequestHandler):
         rgb = body.get("rgb", 0xFFFFFF)
         if isinstance(rgb, str):
             rgb = int(rgb.lstrip("#"), 16)
+        # Picking an effect, moving a slider or toggling dazzle must not overwrite
+        # the colour the keyboard already has. The picker can be stale — for
+        # example after the colour was changed on the keyboard itself — so the
+        # colour is read back from the device and reused. Only an explicit colour
+        # change (no keepColor) sends the value from the form.
+        keep_color = bool(body.get("keepColor"))
         mode = body.get("mode", "LightAlwaysOn")
         dynamic = dynamic_mode_for(mode)
         target = dynamic or self._other_dynamic("sideLight")
@@ -753,24 +824,36 @@ class Handler(BaseHTTPRequestHandler):
             # The firmware's Speed value does not reach Harmony's own frame
             # stream, so map it onto the music response (slow <-> smooth).
             EFFECTS.set_speed(int(body.get("speed", 2)))
+
+        def write(kb):
+            used = int(rgb)
+            if keep_color:
+                current = kb.get_light()
+                if current is not None:
+                    used = int(current["rgb"])
+            kb.set_light(
+                mode,
+                brightness=int(body.get("brightness", 4)),
+                speed=int(body.get("speed", 2)),
+                rgb=used,
+                dazzle=bool(body.get("dazzle", False)),
+                option=int(body.get("option", 0)),
+            )
+            return used
+
         # The read-back has to happen inside the pause too: while the effect
         # stream writes frames on the same interface the firmware does not
         # answer the 0x87 read, which then looks like a write failure.
         with dynamic_light(target):
-            DEV.call(lambda kb: kb.set_light(
-                mode,
-                brightness=int(body.get("brightness", 4)),
-                speed=int(body.get("speed", 2)),
-                rgb=int(rgb),
-                dazzle=bool(body.get("dazzle", False)),
-                option=int(body.get("option", 0)),
-            ), write=True)
+            used = DEV.call(write, write=True)
+            if not isinstance(used, int):
+                used = int(rgb)
             if dynamic:
-                light = _light_from_body(mode, body, int(rgb))
+                light = _light_from_body(mode, body, used)
             else:
                 light = _read_or_describe(
                     lambda kb: kb.get_light(),
-                    lambda: _light_from_body(mode, body, int(rgb)))
+                    lambda: _light_from_body(mode, body, used))
         if isinstance(getattr(DEV, "last_status", None), dict):
             DEV.last_status["light"] = light
         return {"ok": True, "light": light, "effects": _dynamic_hint()}
@@ -813,26 +896,39 @@ class Handler(BaseHTTPRequestHandler):
         rgb = body.get("rgb", 0xFFFFFF)
         if isinstance(rgb, str):
             rgb = int(rgb.lstrip("#"), 16)
+        keep_color = bool(body.get("keepColor"))
         mode = body.get("mode", "LightAlwaysOn")
         dynamic = dynamic_mode_for(mode)
         target = dynamic or self._other_dynamic("light")
         if dynamic:
             EFFECTS.set_speed(int(body.get("speed", 2)))
-        with dynamic_light(target):
-            DEV.call(lambda kb: kb.set_side_light(
+
+        def write(kb):
+            used = int(rgb)
+            if keep_color:
+                current = kb.get_side_light()
+                if current is not None:
+                    used = int(current["rgb"])
+            kb.set_side_light(
                 mode,
                 brightness=int(body.get("brightness", 4)),
                 speed=int(body.get("speed", 2)),
-                rgb=int(rgb),
+                rgb=used,
                 dazzle=bool(body.get("dazzle", False)),
                 option=int(body.get("option", 0)),
-            ), write=True)
+            )
+            return used
+
+        with dynamic_light(target):
+            used = DEV.call(write, write=True)
+            if not isinstance(used, int):
+                used = int(rgb)
             if dynamic:
-                side_light = _side_light_from_body(mode, body, int(rgb))
+                side_light = _side_light_from_body(mode, body, used)
             else:
                 side_light = _read_or_describe(
                     lambda kb: kb.get_side_light(),
-                    lambda: _side_light_from_body(mode, body, int(rgb)))
+                    lambda: _side_light_from_body(mode, body, used))
         if isinstance(getattr(DEV, "last_status", None), dict):
             DEV.last_status["sideLight"] = side_light
         return {"ok": True, "sideLight": side_light, "effects": _dynamic_hint()}
