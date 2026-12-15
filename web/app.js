@@ -162,7 +162,7 @@ function setPage(name) {
     state.macros.loaded = true;
     readMacroFromKeyboard(true);
   }
-  scheduleScreenColorPoll();
+  scheduleEffectsPoll();
 }
 
 $$(".nav-item").forEach((b) => b.addEventListener("click", () => setPage(b.dataset.page)));
@@ -1026,6 +1026,33 @@ async function refreshEffects() {
     return null;
   }
 }
+
+/**
+ * Keep the Dynamic effects row current while the Overview is open.
+ * /api/effects is answered from the engine's own counters (no HID traffic),
+ * so polling it every couple of seconds is free. This used to be a call to a
+ * function that no longer existed, which threw out of setPage and left a
+ * reloaded page (anything with a #section in the URL) stuck on its
+ * placeholders: no status, no handlers, looking disconnected.
+ */
+let effectsPoll = null;
+const EFFECTS_POLL_MS = 2000;
+
+function scheduleEffectsPoll() {
+  if (effectsPoll) {
+    clearTimeout(effectsPoll);
+    effectsPoll = null;
+  }
+  if (document.visibilityState === "hidden") return;
+  if (!$("#page-overview")?.classList.contains("active")) return;
+  effectsPoll = setTimeout(async () => {
+    effectsPoll = null;
+    await refreshEffects();
+    scheduleEffectsPoll();
+  }, EFFECTS_POLL_MS);
+}
+
+document.addEventListener("visibilitychange", scheduleEffectsPoll);
 
 /* ------------------------------------------------------------------ screen */
 const screenCanvas = $("#screenCanvas");
@@ -2566,16 +2593,6 @@ async function boot() {
   bindMacros();
   bindSettings();
 
-  const hashParts = location.hash.replace("#", "").split("/");
-  const hashPage = hashParts[0];
-  const hashTab = hashParts[1];
-  if (PAGE_META[hashPage]) {
-    setPage(hashPage);
-    if (hashPage === "lighting" && ["effects", "perkey"].includes(hashTab)) {
-      window.setLightingTab?.(hashTab);
-    }
-  }
-
   $("#refreshBtn").addEventListener("click", async () => {
     const btn = $("#refreshBtn");
     setButtonBusy(btn, true, "…");
@@ -2647,6 +2664,28 @@ async function boot() {
     state.macros.loaded = true;
     await readMacroFromKeyboard(true);
   }
+
+  // Restore the section from the URL last. It ran before the status read, so a
+  // single error in it aborted the whole boot and a reload with #overview (or
+  // any section) came back looking disconnected.
+  try {
+    restorePageFromHash();
+  } catch (err) {
+    console.error("Could not restore the section from the URL", err);
+  }
+  scheduleEffectsPoll();
 }
 
-boot();
+function restorePageFromHash() {
+  const [page, tab] = location.hash.replace("#", "").split("/");
+  if (!PAGE_META[page]) return;
+  setPage(page);
+  if (page === "lighting" && ["effects", "perkey"].includes(tab)) {
+    window.setLightingTab?.(tab);
+  }
+}
+
+boot().catch((err) => {
+  console.error("Harmony could not finish loading", err);
+  toast("Harmony could not finish loading: " + err.message, "err");
+});
