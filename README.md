@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.2.3-2ea44f?style=flat-square"></a>
+  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.2.4-2ea44f?style=flat-square"></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="UI" src="https://img.shields.io/badge/UI-vanilla%20JS-F7DF1E?style=flat-square&logo=javascript&logoColor=black">
@@ -49,7 +49,7 @@ Harmony is a lightweight, local alternative to the official driver for the **Att
 | **Keys** | Remap a key, combo or macro per profile/layer, capture a physical key and protect the Fn key. |
 | **Macros** | 50 slots of 256 bytes, recording, event editing and verified writes. |
 | **Backups** | JSON export/import of profiles and layers, with a verified full restore. |
-| **Startup** | One switch to start Harmony with Windows (a per-user entry, so it appears in Task Manager → Startup apps) and to remove it again. Harmony starts in the background so the dynamic effects keep running. |
+| **Startup** | One toggle button to start Harmony with Windows (a per-user entry, so it appears in Task Manager → Startup apps) and to remove it again. Harmony starts in the background so the dynamic effects keep running. |
 | **Interface** | English-only cream-and-ink design with festival accents, rolling text hover, sharp corners and a local 2D keyboard preview. The running version is shown in the sidebar and in Settings → Information. |
 
 > [!NOTE]
@@ -136,7 +136,7 @@ The script creates a local `.venv-build`, installs PyInstaller from `requirement
 
 The tab is split into **Keyboard effects** and **Per-key color**.
 
-- **Effects:** choose a category or an effect chip and adjust color, brightness, speed and variant. There is no Apply button: the keyboard is updated as soon as you pick or release a control, and a popup appears only if the write fails. Picking an effect, moving brightness/speed or toggling *dazzle* keeps the colour the keyboard already has — only changing the colour itself sends a new one.
+- **Effects:** choose a category or an effect chip and adjust color, brightness, speed and variant. There is no Apply button: the keyboard is updated as soon as you pick or release a control, and a popup appears only if the write fails. Picking an effect, moving brightness/speed or toggling *dazzle* keeps the colour the keyboard already has — the colour shown in the form is read back from the keyboard, and only changing the colour itself sends a new one.
 - **Brightness** goes from 0 to 4. The firmware has no level 5; the official driver clamps every effect to 4 as well.
 - **Variant / direction** is a row of buttons with the firmware options for the current effect (Wave → Right / Left / Down / Up, Music flow → Upright / Separate / Intersect, and so on). Music flow defaults to Intersect.
 - **Side strip:** the same controls for the LED strip, with a segmented preview.

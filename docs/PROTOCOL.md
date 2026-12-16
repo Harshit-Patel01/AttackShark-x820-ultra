@@ -173,7 +173,7 @@ resp[4] = option<<4 | extra
 resp[5..7] = r, g, b
 ```
 
-For the music modes, the lower nibble `0` means Dazzle active and `4` means disabled; it also applies to the side light. These modes are firmware effects, but the sync slots **need a frame stream** to animate (see section 4.13).
+For the music modes, the lower nibble `0` means Dazzle active and `4` means disabled; it also applies to the side light. In those modes, and in `LightScreenColor` / `LightUserPicture`, the lower nibble is a flag, not a "common colour" index: `4` happens to be the cyan index, so a parser that maps it would report Music flow as cyan instead of the stored RGB. `LightUserPicture` also stores the fixed `(0, 200, 200)` placeholder, so Harmony remembers the last real colour per light (`DeviceManager.last_colors`) and uses it when `keepColor` is sent while that mode is active. These modes are firmware effects, but the sync slots **need a frame stream** to animate (see section 4.13).
 
 The user confirmed that "Music Follow" works with the official driver. The driver's sync path animates the two slots from a 42-band audio spectrum (`0x0D`) and the screen's average colour (`0x0E`); in Harmony both streams are produced locally (section 4.13). The USB compatibility indicator (`0x8F`, byte 11) was read as `1` on this device.
 

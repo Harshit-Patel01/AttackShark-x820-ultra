@@ -70,6 +70,11 @@ COMMON_COLORS = {
     0: 0xFF0000, 1: 0xFF4400, 2: 0xFFFF00, 3: 0x00FF00,
     4: 0x00FFFF, 5: 0x0000FF, 6: 0xFF00FF,
 }
+# Modes whose 0x87 low nibble is a flag rather than a common-colour index.
+LIGHT_FLAG_LOW_MODES = frozenset({
+    "LightMusicFollow2", "LightMusicFollow3", "LightScreenColor",
+    "LightUserPicture",
+})
 
 # ---------------------------------------------------------- 2.4G dongle layer
 # Behind the 2.4G dongle the keyboard is a separate channel. These are the raw
@@ -497,7 +502,12 @@ class Keyboard:
         low = r[4] & 0x0F
         rgb = rgb_to_num(r[5], r[6], r[7])
         # The firmware sometimes reports a "common colour" index instead of RGB.
-        if low not in (DAZZLE, NORMAL) and low in COMMON_COLORS:
+        # In the music modes and in Screen color / User picture the low nibble is
+        # a flag, not an index (0 or 4 for dazzle in music modes, 0 for the other
+        # two). 4 is also the cyan index, so Music flow used to read back as cyan
+        # and the next effect was painted with it.
+        if (name not in LIGHT_FLAG_LOW_MODES
+                and low not in (DAZZLE, NORMAL) and low in COMMON_COLORS):
             rgb = COMMON_COLORS[low]
         if rgb == 0xFB00CB:
             rgb = 0xFFFFFF

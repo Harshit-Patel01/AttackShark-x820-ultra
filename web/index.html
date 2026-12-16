@@ -740,18 +740,6 @@
 
         <div class="card">
           <div class="card-head">
-            <h3>Startup</h3>
-            <span id="startupState" class="muted" role="status">Reading…</span>
-          </div>
-          <label class="field check-field">
-            <input type="checkbox" id="startupEnabled">
-            <span>Start Harmony with Windows</span>
-          </label>
-          <small class="muted" id="startupHint">Harmony starts in the background so the dynamic effects keep running. Launch Harmony again to open this window.</small>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
             <h3>Information</h3>
           </div>
           <dl class="kv compact">
@@ -765,6 +753,14 @@
           </dl>
         </div>
       </div>
+
+      <div class="startup-row">
+        <button id="startupBtn" class="toggle-btn" type="button" aria-pressed="false">
+          <span class="dot" aria-hidden="true"></span><span id="startupLabel">Start with Windows</span>
+        </button>
+        <span id="startupState" class="muted" role="status">Reading…</span>
+      </div>
+      <p class="muted startup-hint">Harmony starts hidden so the dynamic effects keep running. Launch Harmony to open this window.</p>
 
       <div class="card danger-zone">
         <div>

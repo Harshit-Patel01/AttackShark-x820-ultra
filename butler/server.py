@@ -32,7 +32,7 @@ else:
     ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 
 # --------------------------------------------------------------- Windows startup
 # Per-user Run key: the entry shows up in Task Manager → Startup apps as
@@ -191,6 +191,10 @@ class DeviceManager:
         self.last_status: dict | None = None
         self.transport = "auto"     # auto | direct
         self.route = "direct"
+        # Last colour the user chose per light ("light"/"sideLight"). Some
+        # firmware modes (User picture) store a fixed placeholder in the 0x87
+        # colour bytes, so the read alone cannot always remember the real one.
+        self.last_colors: dict[str, int] = {}
 
     def close(self):
         with self.lock:
@@ -304,6 +308,10 @@ class DeviceManager:
             return {"connected": False, "error": str(exc), "route": self.route}
         status["route"] = self.route
         self.last_status = status
+        for key in ("light", "sideLight"):
+            value = _real_color(status.get(key))
+            if value is not None:
+                self.last_colors[key] = value
         # A restart (or a replug) must not leave a sync effect frozen: the
         # keyboard keeps "Music flow" / "Screen color" selected, but the frame
         # stream lives in Harmony, so adopt it again without a click.
@@ -534,6 +542,37 @@ def _read_after_write(fn):
         time.sleep(0.12 if attempt == 0 else 0.25)
     raise HidError("The write was sent but could not be verified. "
                    "Reconnect and read the configuration before trying again.") from last
+
+
+# Modes whose 0x87/0x88 colour bytes are a placeholder instead of the colour
+# the user picked. Harmony forces (0, 200, 200) for User picture in the packet.
+PLACEHOLDER_COLOR_MODES = frozenset({"LightUserPicture"})
+
+
+def _real_color(section: dict | None) -> int | None:
+    """Colour reported by a light read, or None when it is a placeholder."""
+    if not isinstance(section, dict):
+        return None
+    if section.get("mode") in PLACEHOLDER_COLOR_MODES:
+        return None
+    rgb = section.get("rgb")
+    if isinstance(rgb, int) and 0 <= rgb <= 0xFFFFFF:
+        return rgb
+    return None
+
+
+def _remembered_color(manager, key: str) -> int | None:
+    colors = getattr(manager, "last_colors", None)
+    if not isinstance(colors, dict):
+        return None
+    value = colors.get(key)
+    return value if isinstance(value, int) else None
+
+
+def _remember_color(manager, key: str, value) -> None:
+    colors = getattr(manager, "last_colors", None)
+    if isinstance(colors, dict) and isinstance(value, int) and 0 <= value <= 0xFFFFFF:
+        colors[key] = value
 
 
 def _read_or_describe(read_fn, describe) -> dict:
@@ -829,8 +868,11 @@ class Handler(BaseHTTPRequestHandler):
             used = int(rgb)
             if keep_color:
                 current = kb.get_light()
-                if current is not None:
-                    used = int(current["rgb"])
+                candidate = _real_color(current)
+                if candidate is None:
+                    candidate = _remembered_color(DEV, "light")
+                if candidate is not None:
+                    used = candidate
             kb.set_light(
                 mode,
                 brightness=int(body.get("brightness", 4)),
@@ -854,6 +896,7 @@ class Handler(BaseHTTPRequestHandler):
                 light = _read_or_describe(
                     lambda kb: kb.get_light(),
                     lambda: _light_from_body(mode, body, used))
+        _remember_color(DEV, "light", used)
         if isinstance(getattr(DEV, "last_status", None), dict):
             DEV.last_status["light"] = light
         return {"ok": True, "light": light, "effects": _dynamic_hint()}
@@ -880,6 +923,9 @@ class Handler(BaseHTTPRequestHandler):
             light = kb.get_light()
             if light is None:
                 raise HidError("Could not read the current lighting mode")
+            # Keep the real colour before User picture replaces it with its
+            # fixed cyan placeholder, so leaving the mode does not repaint cyan.
+            _remember_color(DEV, "light", _real_color(light))
             kb.set_key_colors(_colour_map(edited, False))
             if _colour_map(kb.get_key_colors(), True)[:378] != edited[:378]:
                 raise HidError("The read-back does not match the colours that were sent")
@@ -907,8 +953,11 @@ class Handler(BaseHTTPRequestHandler):
             used = int(rgb)
             if keep_color:
                 current = kb.get_side_light()
-                if current is not None:
-                    used = int(current["rgb"])
+                candidate = _real_color(current)
+                if candidate is None:
+                    candidate = _remembered_color(DEV, "sideLight")
+                if candidate is not None:
+                    used = candidate
             kb.set_side_light(
                 mode,
                 brightness=int(body.get("brightness", 4)),
@@ -929,6 +978,7 @@ class Handler(BaseHTTPRequestHandler):
                 side_light = _read_or_describe(
                     lambda kb: kb.get_side_light(),
                     lambda: _side_light_from_body(mode, body, used))
+        _remember_color(DEV, "sideLight", used)
         if isinstance(getattr(DEV, "last_status", None), dict):
             DEV.last_status["sideLight"] = side_light
         return {"ok": True, "sideLight": side_light, "effects": _dynamic_hint()}

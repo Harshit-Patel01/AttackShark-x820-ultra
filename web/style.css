@@ -233,6 +233,30 @@ a:hover [data-roll] .roll-ch > i {
   padding-top: 2px;
 }
 
+/* Startup toggle: a button that reports its own state, not a card. */
+.startup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 2px 0 0; }
+.toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.toggle-btn:hover { border-color: var(--orange); color: var(--orange-ink); }
+.toggle-btn .dot { background: var(--muted-2); }
+.toggle-btn[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: var(--ink); }
+.toggle-btn[aria-pressed="true"] .dot { background: var(--ink); }
+.toggle-btn:disabled { opacity: 0.55; cursor: default; }
+.startup-hint { margin: 8px 0 18px; }
+
 .conn {
   display: flex;
   align-items: center;

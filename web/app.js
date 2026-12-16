@@ -449,7 +449,7 @@ function renderEffectGrid() {
       $("#mainMode").value = mode.name;
       primeMusicPattern("main", previous, mode.name);
       updateLightPreview("main");
-      applyLightNow("main");
+      applyLightNow("main", true);
     });
     grid.appendChild(btn);
   }
@@ -618,7 +618,7 @@ function renderVariantButtons(prefix, names) {
         child.setAttribute("aria-pressed", String(on));
       });
       updateLightPreview(prefix);
-      applyLightNow(prefix);
+      applyLightNow(prefix, true);
     });
     box.append(button);
   });
@@ -873,8 +873,8 @@ function bindColorEditor() {
 
 const lightAppliers = {};
 
-function applyLightNow(prefix) {
-  return lightAppliers[prefix]?.();
+function applyLightNow(prefix, keepColor = false) {
+  return lightAppliers[prefix]?.(keepColor);
 }
 
 function bindLightForm(prefix, resetBtn) {
@@ -890,13 +890,18 @@ function bindLightForm(prefix, resetBtn) {
 
   let applying = false;
   let pending = false;
+  let pendingKeepColor = false;
   let timer = null;
   let flashTimer = null;
   let sequence = 0;
   let lastMode = mode.value;
 
   async function apply(keepColor = false) {
-    if (applying) { pending = true; return; }
+    if (applying) {
+      pending = true;
+      pendingKeepColor = keepColor;
+      return;
+    }
     applying = true;
     const request = ++sequence;
     try {
@@ -921,7 +926,12 @@ function bindLightForm(prefix, resetBtn) {
       toast(err.message, "err", "Could not apply");
     } finally {
       applying = false;
-      if (pending) { pending = false; schedule(60); }
+      if (pending) {
+        const keep = pendingKeepColor;
+        pending = false;
+        pendingKeepColor = false;
+        schedule(60, keep);
+      }
     }
   }
 
@@ -2518,20 +2528,24 @@ function renderRateButtons(current) {
 function bindSettings() {
   $("#debounce").addEventListener("input", () => { $("#debounceOut").textContent = $("#debounce").value; });
 
-  // Startup entry: a per-user Run value, so Windows lists it in Task Manager →
-  // Startup apps and removing it takes the entry away entirely.
+  // Startup: a toggle button (aria-pressed) over a per-user Run value, so
+  // Windows lists it in Task Manager → Startup apps and turning it off removes
+  // the entry completely.
   async function refreshStartup() {
-    const box = $("#startupEnabled");
+    const btn = $("#startupBtn");
     const out = $("#startupState");
-    if (!box || !out) return;
+    const label = $("#startupLabel");
+    if (!btn || !out) return;
     try {
       const s = await api("/api/startup");
-      box.checked = !!s.enabled;
+      btn.disabled = false;
+      btn.setAttribute("aria-pressed", s.enabled ? "true" : "false");
+      if (label) label.textContent = s.enabled ? "Starting with Windows" : "Start with Windows";
       out.classList.toggle("err", !!s.error || !!s.stale);
       if (s.error) out.textContent = "Unavailable";
-      else if (!s.enabled) out.textContent = "Disabled";
-      else out.textContent = s.stale ? "Entry points to an older copy" : "Enabled";
-      out.title = s.enabled ? s.current : (s.command || "");
+      else if (!s.enabled) out.textContent = "Off";
+      else out.textContent = s.stale ? "Entry points to an older copy" : "On";
+      btn.title = s.enabled ? s.current : (s.command || "");
     } catch (err) {
       out.textContent = "Unavailable";
       out.classList.add("err");
@@ -2539,18 +2553,16 @@ function bindSettings() {
     }
   }
 
-  $("#startupEnabled")?.addEventListener("change", async () => {
-    const box = $("#startupEnabled");
-    const wanted = box.checked;
-    box.disabled = true;
+  $("#startupBtn")?.addEventListener("click", async () => {
+    const btn = $("#startupBtn");
+    const wanted = btn.getAttribute("aria-pressed") !== "true";
+    btn.disabled = true;
     try {
       await api("/api/startup", { method: "POST", body: { enabled: wanted } });
       toast(wanted ? "Harmony will start with Windows." : "Startup entry removed.", "ok");
     } catch (err) {
-      box.checked = !wanted;
       toast(err.message, "err", "Could not change startup");
     } finally {
-      box.disabled = false;
       refreshStartup();
     }
   });
