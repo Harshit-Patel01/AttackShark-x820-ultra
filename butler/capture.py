@@ -208,6 +208,7 @@ AUDCLNT_BUFFERFLAGS_SILENT = 0x2
 WAVE_FORMAT_PCM = 1
 WAVE_FORMAT_IEEE_FLOAT = 3
 WAVE_FORMAT_EXTENSIBLE = 0xFFFE
+ENDPOINT_CHECK_SECONDS = 2.0
 
 # WAVEFORMATEX + the 22-byte extension tail of WAVEFORMATEXTENSIBLE.
 class WAVEFORMATEX(ctypes.Structure):
@@ -262,6 +263,8 @@ class AudioLoopback:
         self._thread: threading.Thread | None = None
         self._client = _ComPtr()
         self._capture = _ComPtr()
+        self._enum = _ComPtr()
+        self._endpoint_id: str | None = None
         self._coinit = False
         self._com_ready = False
         self.error: str | None = None
@@ -288,6 +291,10 @@ class AudioLoopback:
         self._thread = None
 
     def read(self) -> list[float]:
+        if self.error:
+            raise CaptureError(self.error)
+        if self._thread is not None and not self._thread.is_alive():
+            raise CaptureError("Audio capture stopped")
         with self._lock:
             data = self._buffer
             self._buffer = []
@@ -305,11 +312,45 @@ class AudioLoopback:
         except Exception as exc:  # noqa: BLE001
             self.error = f"Audio capture failed: {exc}"
         finally:
+            self._com_ready = False
             self._close()
+
+    def _default_device(self) -> _ComPtr:
+        device_ptr = ctypes.c_void_p()
+        # IMMDeviceEnumerator::GetDefaultAudioEndpoint(render, console, &dev)
+        hr = self._enum._proto(4, ctypes.c_long, ctypes.c_int, ctypes.c_int,
+                               ctypes.POINTER(ctypes.c_void_p))(
+            self._enum.ptr, E_RENDER, E_CONSOLE, ctypes.byref(device_ptr))
+        if hr != 0 or not device_ptr.value:
+            if device_ptr.value:
+                _ComPtr(device_ptr.value).release()
+            raise CaptureError(f"No default audio output (0x{hr & 0xFFFFFFFF:08X})")
+        return _ComPtr(device_ptr.value)
+
+    @staticmethod
+    def _device_id(device: _ComPtr) -> str:
+        text = ctypes.c_void_p()
+        try:
+            # IMMDevice::GetId allocates a string with CoTaskMemAlloc.
+            hr = device._proto(5, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+                device.ptr, ctypes.byref(text))
+            if hr != 0 or not text.value:
+                raise CaptureError(f"Could not read the audio output ID (0x{hr & 0xFFFFFFFF:08X})")
+            return ctypes.wstring_at(text.value)
+        finally:
+            if text.value:
+                ole32.CoTaskMemFree(text)
+
+    def _check_endpoint(self) -> None:
+        device = self._default_device()
+        try:
+            if self._device_id(device) != self._endpoint_id:
+                raise CaptureError("The default audio output changed; reopening capture")
+        finally:
+            device.release()
 
     def _open(self) -> None:
         enum_ptr = ctypes.c_void_p()
-        device_ptr = ctypes.c_void_p()
         client_ptr = ctypes.c_void_p()
         capture_ptr = ctypes.c_void_p()
         hr = ole32.CoCreateInstance(ctypes.byref(_guid(CLSID_MMDEVICEENUMERATOR)), None,
@@ -317,16 +358,11 @@ class AudioLoopback:
                                     ctypes.byref(enum_ptr))
         if hr != 0 or not enum_ptr.value:
             raise CaptureError(f"Could not open the audio device enumerator (0x{hr & 0xFFFFFFFF:08X})")
-        enum = _ComPtr(enum_ptr.value)
+        self._enum = _ComPtr(enum_ptr.value)
         device = _ComPtr()
         try:
-            # IMMDeviceEnumerator::GetDefaultAudioEndpoint(render, console, &dev)
-            hr = enum._proto(4, ctypes.c_long, ctypes.c_int, ctypes.c_int,
-                             ctypes.POINTER(ctypes.c_void_p))(
-                enum.ptr, E_RENDER, E_CONSOLE, ctypes.byref(device_ptr))
-            if hr != 0 or not device_ptr.value:
-                raise CaptureError(f"No default audio output (0x{hr & 0xFFFFFFFF:08X})")
-            device = _ComPtr(device_ptr.value)
+            device = self._default_device()
+            self._endpoint_id = self._device_id(device)
             # IMMDevice::Activate(IID_IAudioClient, CLSCTX_ALL, NULL, &client)
             hr = device._proto(3, ctypes.c_long, ctypes.POINTER(GUID), wintypes.DWORD,
                                ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
@@ -343,27 +379,30 @@ class AudioLoopback:
                 self._client.ptr, ctypes.byref(fmt_ptr))
             if hr != 0 or not fmt_ptr:
                 raise CaptureError(f"Could not read the audio format (0x{hr & 0xFFFFFFFF:08X})")
-            fmt = fmt_ptr.contents
-            self.rate = int(fmt.nSamplesPerSec) or 48000
-            self.channels = max(1, int(fmt.nChannels))
-            self.max_samples = int(2.0 * self.rate)
-            self._bits = int(fmt.wBitsPerSample)
-            self._tag = int(fmt.wFormatTag)
-            if self._tag == WAVE_FORMAT_EXTENSIBLE:
-                # The first four bytes of the SubFormat GUID carry the real tag.
-                self._tag = int.from_bytes(bytes(fmt.extra[6:10]), "little")
-            if self._bits not in (16, 32):
-                raise CaptureError(f"Unsupported audio format ({self._bits} bit)")
+            try:
+                fmt = fmt_ptr.contents
+                self.rate = int(fmt.nSamplesPerSec) or 48000
+                self.channels = max(1, int(fmt.nChannels))
+                self.max_samples = int(2.0 * self.rate)
+                self._bits = int(fmt.wBitsPerSample)
+                self._tag = int(fmt.wFormatTag)
+                if self._tag == WAVE_FORMAT_EXTENSIBLE:
+                    # First four bytes of the SubFormat GUID carry the real tag.
+                    self._tag = int.from_bytes(bytes(fmt.extra[6:10]), "little")
+                if self._bits not in (16, 32):
+                    raise CaptureError(f"Unsupported audio format ({self._bits} bit)")
 
-            # IAudioClient::Initialize(SHARED, LOOPBACK, 200ms, 0, fmt, NULL)
-            hr = self._client._proto(3, ctypes.c_long, ctypes.c_int, wintypes.DWORD,
-                                     ctypes.c_long, wintypes.DWORD,
-                                     ctypes.POINTER(WAVEFORMATEX), ctypes.c_void_p)(
-                self._client.ptr, AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, fmt_ptr, None)
-            if hr != 0:
-                raise CaptureError("Could not start the loopback capture "
-                                   f"(0x{hr & 0xFFFFFFFF:08X})")
+                # IAudioClient::Initialize uses two 64-bit REFERENCE_TIMEs.
+                hr = self._client._proto(3, ctypes.c_long, ctypes.c_int, wintypes.DWORD,
+                                         ctypes.c_longlong, ctypes.c_longlong,
+                                         ctypes.POINTER(WAVEFORMATEX), ctypes.c_void_p)(
+                    self._client.ptr, AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK, 2_000_000, 0, fmt_ptr, None)
+                if hr != 0:
+                    raise CaptureError("Could not start the loopback capture "
+                                       f"(0x{hr & 0xFFFFFFFF:08X})")
+            finally:
+                ole32.CoTaskMemFree(ctypes.cast(fmt_ptr, ctypes.c_void_p))
             # IAudioClient::GetService(IID_IAudioCaptureClient, &capture)
             hr = self._client._proto(14, ctypes.c_long, ctypes.POINTER(GUID),
                                      ctypes.POINTER(ctypes.c_void_p))(
@@ -378,10 +417,7 @@ class AudioLoopback:
             if start_hr != 0:
                 raise CaptureError(f"Could not start the audio stream (0x{start_hr & 0xFFFFFFFF:08X})")
         finally:
-            if device.ptr is None and device_ptr.value:
-                device = _ComPtr(device_ptr.value)
             device.release()
-            enum.release()
 
     def _loop(self) -> None:
         frames_ready = wintypes.UINT()
@@ -391,20 +427,30 @@ class AudioLoopback:
             ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.DWORD),
             ctypes.POINTER(ctypes.c_ulonglong), ctypes.POINTER(ctypes.c_ulonglong))
         release = self._capture._proto(4, ctypes.c_long, wintypes.UINT)
+        next_endpoint_check = time.monotonic() + ENDPOINT_CHECK_SECONDS
 
         while not self._stop.is_set():
-            if get_packet(self._capture.ptr, ctypes.byref(frames_ready)) != 0 or not frames_ready.value:
-                time.sleep(0.005)
+            if time.monotonic() >= next_endpoint_check:
+                self._check_endpoint()
+                next_endpoint_check = time.monotonic() + ENDPOINT_CHECK_SECONDS
+            hr = get_packet(self._capture.ptr, ctypes.byref(frames_ready))
+            if hr != 0:
+                raise CaptureError(f"Audio device unavailable (0x{hr & 0xFFFFFFFF:08X})")
+            if not frames_ready.value:
+                self._stop.wait(0.005)
                 continue
             data_ptr = ctypes.POINTER(ctypes.c_ubyte)()
             count = wintypes.UINT()
             flags = wintypes.DWORD()
             device_pos = ctypes.c_ulonglong()
             qpc = ctypes.c_ulonglong()
-            if get_buffer(self._capture.ptr, ctypes.byref(data_ptr), ctypes.byref(count),
-                          ctypes.byref(flags), ctypes.byref(device_pos),
-                          ctypes.byref(qpc)) != 0:
-                time.sleep(0.005)
+            hr = get_buffer(self._capture.ptr, ctypes.byref(data_ptr), ctypes.byref(count),
+                            ctypes.byref(flags), ctypes.byref(device_pos),
+                            ctypes.byref(qpc))
+            if hr < 0:
+                raise CaptureError(f"Audio buffer unavailable (0x{hr & 0xFFFFFFFF:08X})")
+            if hr != 0:   # AUDCLNT_S_BUFFER_EMPTY: no buffer to release
+                self._stop.wait(0.005)
                 continue
             try:
                 if flags.value & AUDCLNT_BUFFERFLAGS_SILENT:
@@ -417,7 +463,9 @@ class AudioLoopback:
                     if excess > 0:
                         del self._buffer[:excess]
             finally:
-                release(self._capture.ptr, count.value)
+                hr = release(self._capture.ptr, count.value)
+                if hr != 0:
+                    raise CaptureError(f"Audio buffer release failed (0x{hr & 0xFFFFFFFF:08X})")
             if self._stop.is_set():
                 break
 
@@ -450,6 +498,7 @@ class AudioLoopback:
             pass
         self._capture.release()
         self._client.release()
+        self._enum.release()
         if self._coinit:
             ole32.CoUninitialize()
             self._coinit = False

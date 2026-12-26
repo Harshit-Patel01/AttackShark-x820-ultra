@@ -1004,7 +1004,10 @@ function effectsSummary(status) {
   const message = s.error || "";
   let text;
   let bad = false;
-  if (message) {
+  if (s.recovering) {
+    text = `${s.mode || "effects"} · reconnecting automatically${message ? ` · ${message}` : ""}`;
+    bad = true;
+  } else if (message) {
     text = message;
     bad = true;
   } else if (s.mode) {

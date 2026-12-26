@@ -60,6 +60,8 @@ Harmony is a lightweight, local alternative to the official driver for the **Att
 > Both streams are Harmony's own and go straight to the keyboard over HID: there is no service in between, so the official driver does not need to be installed or running.
 >
 > The keyboard keeps the effect selected, so Harmony picks it up again on the next start (even when it starts without a browser window) and the bars or the colour start moving without clicking anything.
+>
+> Dynamic streams now retry capture/connection failures in the background, reopen capture and HID after a long scheduling gap such as sleep, and follow changes to the default audio output. Startup retries if the keyboard or audio device is not ready at logon. Overview shows **reconnecting automatically** while recovering. Recovery does not reapply colours, brightness, sleep timers or other keyboard settings. These recovery paths have mocked test coverage; hardware sleep/wake validation is still pending.
 
 ## Screenshots
 

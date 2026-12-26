@@ -19,9 +19,8 @@ import threading
 import time
 from typing import Any, Callable
 
-from .capture import AudioLoopback, CaptureError, Spectrum, screen_rgb
-from .core import (CMD_MUSIC_FLOW, CMD_SCREEN_COLOR, DONGLE_CHANNEL_MUSIC,
-                   DONGLE_CHANNEL_SCREEN, MUSIC_BANDS, MUSIC_LEVEL_MAX,
+from .capture import AudioLoopback, Spectrum, screen_rgb
+from .core import (DONGLE_CHANNEL_MUSIC, DONGLE_CHANNEL_SCREEN, MUSIC_BANDS, MUSIC_LEVEL_MAX,
                    encode_music_flow, encode_screen_color, Keyboard)
 
 MUSIC_FPS = 30.0
@@ -29,6 +28,9 @@ SCREEN_FPS = 12.0
 THUMB_COLS = 16
 THUMB_ROWS = 9
 ANALYSIS_RATE = 12000            # the spectrum is computed on a decimated signal
+RESUME_GAP_SECONDS = 5.0         # a long scheduling gap invalidates capture/HID
+RETRY_SECONDS = 1.0
+MAX_RETRY_SECONDS = 15.0
 
 
 def _decimate(samples: list[float], factor: int) -> list[float]:
@@ -87,31 +89,65 @@ class _Worker:
 
     def run(self, stop: threading.Event) -> None:
         next_at = time.monotonic()
-        rebinds = 0
+        last_tick = next_at
+        capture_ready = True
+        reconnect = False
+        retry = RETRY_SECONDS
         while not stop.is_set():
-            if not self.engine.suspended:
-                try:
-                    payload = self.build()
-                except CaptureError as exc:
-                    self.engine.fail(str(exc))
-                    return
-                try:
-                    self.keyboard.send_effect_frame(payload, self.channel)
-                    self.frames += 1
-                    rebinds = 0
-                except Exception as exc:  # noqa: BLE001 - HID errors end the stream
-                    # A replugged keyboard (cable <-> dongle) closes the old
-                    # handle and every write fails with ERROR_INVALID_HANDLE.
-                    # Ask the engine for a fresh one instead of killing the
-                    # effect; five consecutive failures mean it is really gone.
+            now = time.monotonic()
+            if now - last_tick > RESUME_GAP_SECONDS:
+                # Windows can leave both WASAPI and the receiver handle stale
+                # after sleep, even when subsequent HID writes appear to work.
+                capture_ready = False
+                reconnect = True
+            last_tick = now
+            if self.engine.suspended:
+                stop.wait(self.interval)
+                next_at = time.monotonic()
+                continue
+            try:
+                if reconnect:
                     fresh = self.engine.rebind()
-                    if fresh is None or fresh is self.keyboard or rebinds >= 5:
-                        self.engine.fail(str(exc))
+                    if stop.is_set():
                         return
+                    if fresh is None:
+                        raise OSError("Waiting for the keyboard to reconnect")
                     self.keyboard = fresh
-                    rebinds += 1
-                    stop.wait(0.1)
-                    continue
+                    reconnect = False
+                if not capture_ready:
+                    self.close()
+                    self.open()
+                    capture_ready = True
+                payload = self.build()
+            except Exception as exc:  # noqa: BLE001 - capture/device may return
+                if stop.is_set():
+                    return
+                capture_ready = False
+                self.engine.fail(str(exc))
+                stop.wait(retry)
+                # Backoff and a slow reconnect are not a PC resume.
+                last_tick = next_at = time.monotonic()
+                retry = min(MAX_RETRY_SECONDS, retry * 2)
+                continue
+            if stop.is_set():
+                return
+            if self.engine.suspended:
+                continue
+            try:
+                self.keyboard.send_effect_frame(payload, self.channel)
+            except Exception as exc:  # noqa: BLE001 - USB may enumerate later
+                if stop.is_set():
+                    return
+                reconnect = True
+                self.engine.fail(str(exc))
+                stop.wait(retry)
+                last_tick = next_at = time.monotonic()
+                retry = min(MAX_RETRY_SECONDS, retry * 2)
+                continue
+            self.frames += 1
+            if not stop.is_set():
+                self.engine.recovered()
+            retry = RETRY_SECONDS
             next_at += self.interval
             delay = next_at - time.monotonic()
             if delay > 0:
@@ -153,11 +189,12 @@ class MusicWorker(_Worker):
     def build(self) -> bytes:
         assert self.capture is not None and self.spectrum is not None
         samples = self.capture.read()
-        if samples:
-            self.window.extend(samples)
-            limit = self.spectrum.size * self.factor
-            if len(self.window) > limit:
-                del self.window[:len(self.window) - limit]
+        # WASAPI legitimately supplies no packets while the output is idle.
+        # Do not analyse the last non-silent window forever in that case.
+        self.window.extend(samples or [0.0] * max(1, int(self.capture.rate * self.interval)))
+        limit = self.spectrum.size * self.factor
+        if len(self.window) > limit:
+            del self.window[:len(self.window) - limit]
         raw = self.spectrum.levels(_decimate(self.window, self.factor),
                                    gain=self.engine.level)
         attack, release = self.engine.response
@@ -203,6 +240,7 @@ class EffectsEngine:
         self._mode: str | None = None
         self._suspended = False
         self._error: str | None = None
+        self._recovering = False
 
     # -------------------------------------------------------------- accessors
     @property
@@ -215,7 +253,8 @@ class EffectsEngine:
 
     @property
     def frames(self) -> int:
-        return self._worker.frames if self._worker else 0
+        worker = self._worker
+        return worker.frames if worker else 0
 
     @property
     def response(self) -> tuple[float, float]:
@@ -232,21 +271,26 @@ class EffectsEngine:
         self.level = max(0.25, min(2.0, float(level)))
 
     def status(self) -> dict[str, Any]:
+        worker = self._worker
         payload: dict[str, Any] = {
             "enabled": self.enabled,
             "available": self.enabled,
             "mode": self._mode,
             "suspended": self._suspended,
-            "frames": self.frames,
+            "recovering": self._recovering,
+            "frames": worker.frames if worker else 0,
             "speed": self.speed,
             "level": round(self.level, 2),
-            "fps": round(1.0 / self._worker.interval, 1) if self._worker else None,
+            "fps": (round(1.0 / worker.interval, 1)
+                    if worker and self._mode and not self._suspended
+                    and not self._recovering else 0.0),
         }
-        if isinstance(self._worker, MusicWorker):
-            payload["bands"] = list(self._worker.levels)
-            payload["sampleRate"] = self._worker.capture.rate if self._worker.capture else None
-        elif isinstance(self._worker, ScreenWorker):
-            payload["rgb"] = list(self._worker.rgb)
+        if isinstance(worker, MusicWorker):
+            payload["bands"] = list(worker.levels)
+            capture = worker.capture
+            payload["sampleRate"] = capture.rate if capture else None
+        elif isinstance(worker, ScreenWorker):
+            payload["rgb"] = list(worker.rgb)
         if self._error:
             payload["error"] = self._error
         return payload
@@ -271,13 +315,18 @@ class EffectsEngine:
                       else ScreenWorker(self, keyboard, self.screen))
             try:
                 worker.open()
-            except CaptureError as exc:
-                worker.close()
+            except Exception as exc:  # noqa: BLE001 - also clean up native errors
+                try:
+                    worker.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.fail(str(exc))
                 raise EffectsUnavailable(str(exc)) from exc
             self._worker = worker
             self._mode = mode
             self._suspended = False
             self._error = None
+            self._recovering = False
             self._stop = threading.Event()
             self._thread = threading.Thread(
                 target=self._run, args=(worker, self._stop),
@@ -301,26 +350,31 @@ class EffectsEngine:
     def rebind(self) -> Keyboard | None:
         """Return the current keyboard handle after a replug (or ``None``).
 
-        The caller compares it with the handle it already had: a different
-        object means :class:`butler.server.DeviceManager` reopened the device
-        and the stream can continue on it.
+        :class:`butler.server.DeviceManager` reopens the device and the next
+        frame is rebuilt using that handle's transport (cable or receiver).
         """
-        with self._lock:
-            if self._reconnect is not None:
-                try:
-                    keyboard = self._reconnect()
-                except Exception:  # noqa: BLE001 - absent device
-                    keyboard = None
-                if keyboard is not None:
-                    return keyboard
-            return self._get_keyboard()
+        # Never hold the engine lock while entering DeviceManager: the HTTP
+        # path takes its device lock first and then calls suspend/start.
+        if self._reconnect is not None:
+            try:
+                return self._reconnect()
+            except Exception:  # noqa: BLE001 - absent device
+                return None
+        return self._get_keyboard()
 
     def fail(self, message: str) -> None:
-        """Called from a worker thread when it can no longer continue."""
-        with self._lock:
-            self._error = message
-            self._suspended = True
-            self._mode = None
+        """Report a transient failure without forgetting the selected stream.
+
+        Avoid the lifecycle lock here: stop/start may be holding it while
+        joining that worker. Initial capture failures use the same state.
+        """
+        self._error = message
+        self._recovering = True
+
+    def recovered(self) -> None:
+        """A frame was written successfully after a retry."""
+        self._error = None
+        self._recovering = False
 
     def _teardown(self) -> None:
         stop = self._stop
@@ -328,20 +382,25 @@ class EffectsEngine:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)
-        worker = self._worker
-        if worker is not None:
-            try:
-                worker.close()
-            except Exception:  # noqa: BLE001
-                pass
+        # The worker owns cleanup in _run, including when a native operation
+        # outlives the join timeout. Never close its source from under it.
         self._worker = None
         self._thread = None
         self._mode = None
         self._suspended = False
+        self._recovering = False
+        self._error = None
 
     def _run(self, worker: _Worker, stop: threading.Event) -> None:
         try:
             worker.run(stop)
+        except Exception as exc:  # noqa: BLE001
+            if not stop.is_set() and self._worker is worker:
+                self.fail(str(exc))
         finally:
+            try:
+                worker.close()
+            except Exception:  # noqa: BLE001
+                pass
             if self._worker is worker:
                 self._mode = None

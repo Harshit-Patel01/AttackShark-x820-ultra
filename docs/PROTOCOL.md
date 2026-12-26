@@ -346,6 +346,30 @@ its worker services); the earlier "21×6 RGB frame on `0x0F`" model was wrong fo
 Harmony produces both streams itself (`butler/dynamics.py` + `butler/capture.py`). The official
 services were only used to *decode* the protocol; they are no longer part of the app.
 
+#### Background recovery (host-side, no packet changes)
+
+- Workers keep the selected stream on capture/HID errors and retry with exponential backoff
+  (1–15 s). A missing device no longer ends the stream permanently. A scheduling gap over 5 s
+  (such as PC sleep) triggers capture reopening and HID reconnection, using the existing
+  receiver handshake, even when the old handle has not yet reported an error.
+- The startup supervisor retries keyboard discovery/adoption every 5 s, including with
+  `--no-browser`; capture startup failures retain the 30 s adoption cooldown. Once a static
+  selection is read or a stream is healthy, it performs no periodic HID status queries.
+- WASAPI packet/buffer errors are surfaced as `CaptureError`, not ignored indefinitely.
+  The audio thread compares the default render endpoint ID every 2 s and requests capture
+  reopening when it changes. During real silence an empty read shifts zeros into the FFT
+  window instead of reusing the last audible samples forever.
+- Recovery only reopens host resources, reads the saved selection when adopting, and resumes
+  `0x0D`/`0x0E` frames. It never re-sends `0x07`/`0x08`, resets the keyboard, changes colours,
+  or alters the keyboard's sleep timers. Selecting a static effect stops/cancels recovery.
+- `/api/effects` adds `recovering`; a retrying worker retains `mode`, reports the current
+  `error` and 0 fps, and clears the error after the next successful write. A successful HID
+  write is not an acknowledgement of wireless delivery. Overview shows **reconnecting
+  automatically** during recovery.
+
+Covered by mocked tests with native HID access blocked. Actual hardware resume, keyboard
+idle/wake and audio-output switching still need user-authorized verification.
+
 #### Music flow — `0x0D`
 
 The payload is **42 audio band levels**, each quantised to `0..6` (a 7-step scale), rewritten about

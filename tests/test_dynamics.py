@@ -309,7 +309,7 @@ class EffectsEngineTests(unittest.TestCase):
                 engine.start("music")
         self.assertIsNone(engine.active)
 
-    def test_hid_error_ends_the_stream(self):
+    def test_hid_error_keeps_the_stream_selected_for_recovery(self):
         kb = FakeKeyboard(error=OSError("device gone"))
         engine = self._engine(kb)
         with patch("butler.dynamics.screen_rgb", return_value=(0, 0, 0)):
@@ -320,7 +320,9 @@ class EffectsEngineTests(unittest.TestCase):
             state = engine.status()
             engine.stop()
         self.assertIn("device gone", state.get("error", ""))
-        self.assertIsNone(state["mode"])
+        self.assertEqual(state["mode"], "screen")
+        self.assertTrue(state["recovering"])
+        self.assertEqual(state["fps"], 0.0)
 
 
 class ScreenMeanTests(unittest.TestCase):
@@ -638,17 +640,21 @@ class EffectRebindTests(unittest.TestCase):
             self.assertGreaterEqual(len(fresh.frames), 2)
         engine.stop()
 
-    def test_stream_stops_when_the_device_stays_gone(self):
+    def test_stream_waits_when_the_device_stays_gone(self):
         from butler.core import HidError
         kb = FakeKeyboard(error=HidError("HidD_SetFeature failed (error 6)"))
         engine = EffectsEngine(lambda: kb, reconnect=lambda: kb)
         with patch("butler.dynamics.screen_rgb", return_value=(1, 2, 3)):
             engine.start("screen")
-            deadline = time.monotonic() + 3.0
-            while engine.active and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertIsNone(engine.active)
-            self.assertIn("error 6", engine.status().get("error", ""))
+            try:
+                deadline = time.monotonic() + 3.0
+                while not engine.status().get("recovering") and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(engine.active, "screen")
+                self.assertTrue(engine.status()["recovering"])
+                self.assertIn("error 6", engine.status().get("error", ""))
+            finally:
+                engine.stop()
 
 
 class DynamicLightContextTests(unittest.TestCase):

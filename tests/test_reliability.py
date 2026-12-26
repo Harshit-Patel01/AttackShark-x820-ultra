@@ -25,7 +25,8 @@ class ReliabilityTests(unittest.TestCase):
         manager.kb = first
         first.read.side_effect = HidError("disconnected")
         second.read.return_value = 42
-        with patch("butler.server.Keyboard", return_value=second) as connect:
+        with patch("butler.server.Keyboard", return_value=second) as connect, \
+                patch("butler.server.find_keyboard", return_value=object()):
             self.assertEqual(manager.call(lambda kb: kb.read()), 42)
         first.read.assert_called_once()
         second.read.assert_called_once()

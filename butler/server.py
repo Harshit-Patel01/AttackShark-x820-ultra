@@ -218,12 +218,18 @@ class DeviceManager:
         when the keyboard is unplugged or the cable is swapped for the dongle).
         Returns the new handle, or ``None`` when the keyboard is not there.
         """
-        with self.lock:
+        # A frame worker must not wait for an HTTP operation that is stopping
+        # and joining that very worker while holding this lock. Retry later.
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
             try:
                 return self._connect()
             except Exception:  # noqa: BLE001 - the device is simply absent
                 self.close()
                 return None
+        finally:
+            self.lock.release()
 
     def _open_keyboard(self) -> Keyboard:
         # ``auto`` keeps looking for a few seconds so a dongle that is still
@@ -357,35 +363,44 @@ class dynamic_light:
     def __init__(self, requested: str | None = None, resume: bool = False) -> None:
         self.requested = requested
         self.resume = resume
-        self.previous = EFFECTS.active
+        self.previous = None
 
     def __enter__(self):
-        if EFFECTS.active:
-            try:
-                if self.requested or self.resume:
-                    EFFECTS.suspend()
-                else:
-                    EFFECTS.stop()
-            except EffectsUnavailable as exc:
-                _log_effects_error(exc)
+        # Serialize the whole change with background adoption, not just the
+        # individual HID call. Otherwise it could restart the old sync slot
+        # between stopping the stream and writing a user's static selection.
+        DEV.lock.acquire()
+        try:
+            self.previous = EFFECTS.active
+            if EFFECTS.active:
+                try:
+                    if self.requested or self.resume:
+                        EFFECTS.suspend()
+                    else:
+                        EFFECTS.stop()
+                except EffectsUnavailable as exc:
+                    _log_effects_error(exc)
+        except BaseException:
+            DEV.lock.release()
+            raise
         return self
 
     def __exit__(self, *exc_info):
-        mode = self.requested if self.requested else (
-            self.previous if self.resume and not exc_info[0] else None)
-        if mode:
-            # The firmware needs a moment between the 0x07 LED-mode write and
-            # the first sync frame; starting immediately made Screen color
-            # flicker or drop the stream over the cable.
-            time.sleep(0.25)
-            # The engine streams the frames itself, so it can attach right away
-            # (no service needs to be told which device to follow).
-            kb = getattr(DEV, "kb", None)
-            info = getattr(kb, "info", None)
-            try:
-                EFFECTS.start(mode, info)
-            except EffectsUnavailable as exc:
-                _log_effects_error(exc)
+        try:
+            mode = self.requested if self.requested else (
+                self.previous if self.resume and not exc_info[0] else None)
+            if mode:
+                # The firmware needs a moment between the 0x07 LED-mode write
+                # and the first frame; do not reapply the lighting configuration.
+                time.sleep(0.25)
+                kb = getattr(DEV, "kb", None)
+                info = getattr(kb, "info", None)
+                try:
+                    EFFECTS.start(mode, info)
+                except EffectsUnavailable as exc:
+                    _log_effects_error(exc)
+        finally:
+            DEV.lock.release()
         return False
 
 
@@ -451,12 +466,42 @@ def _adopt_dynamic_effect(status: dict | None) -> str | None:
     return mode
 
 
-def _warm_up() -> None:
-    """Read the keyboard once after launch so a saved effect starts again."""
+def _warm_up() -> dict | None:
+    """Read/adopt the saved effect; callers may retry when devices appear."""
     try:
-        DEV.status()
-    except Exception:  # noqa: BLE001 - no keyboard yet; the UI keeps retrying
-        pass
+        return DEV.status()
+    except Exception:  # noqa: BLE001 - no keyboard yet; retry in the supervisor
+        return None
+
+
+def _recover_effects(stop: threading.Event) -> None:
+    """Retry startup and dead workers without relying on a browser/status poll.
+
+    Healthy streams recover capture/HID failures in their own worker. This
+    supervisor handles a keyboard/audio endpoint absent at logon, or an
+    unexpectedly exited worker. It never rewrites the lighting configuration.
+    """
+    startup = True
+    while not stop.is_set():
+        try:
+            if EFFECTS.active:
+                startup = False
+            elif (EFFECTS.enabled and (startup or EFFECTS.status().get("recovering"))):
+                with DEV.lock:
+                    # A user may have picked an effect while this thread waited.
+                    if not stop.is_set() and not EFFECTS.active:
+                        status = _warm_up() or {}
+                        if EFFECTS.active:
+                            startup = False
+                        elif (status.get("connected")
+                              and isinstance(status.get("light"), dict)
+                              and not dynamic_mode_for(status["light"].get("mode", ""))):
+                            startup = False
+                            EFFECTS.stop()   # a static selection cancels recovery
+        except Exception as exc:  # noqa: BLE001 - sources may appear after logon
+            _log_effects_error(exc)
+        if stop.wait(5.0):
+            break
 
 
 def _light_from_body(mode: str, body: dict, rgb: int) -> dict:
@@ -1263,7 +1308,11 @@ def main(argv=None):
               "Harmony itself; it talks to the keyboard over USB HID only.")
     # Bring back whatever sync effect the keyboard still has selected, even
     # with --no-browser: the frame stream belongs to this process.
-    threading.Thread(target=_warm_up, name="harmony-warmup", daemon=True).start()
+    recovery_stop = threading.Event()
+    recovery_thread = threading.Thread(
+        target=_recover_effects, args=(recovery_stop,),
+        name="harmony-recovery", daemon=True)
+    recovery_thread.start()
     if not args.no_browser:
         threading.Timer(0.6, lambda: open_ui(url)).start()
     try:
@@ -1271,6 +1320,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nClosing…")
     finally:
+        recovery_stop.set()
+        recovery_thread.join(timeout=5.0)
         try:
             EFFECTS.stop()
         except Exception:  # noqa: BLE001
