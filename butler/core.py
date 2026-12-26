@@ -364,6 +364,29 @@ class Keyboard:
             "can_send": len(reply) > 5 and reply[5] == 1,
         }
 
+    def get_battery(self) -> int | None:
+        """Keyboard battery from receiver status, or None when unavailable.
+
+        No wired query is known. Treat zero conservatively as unknown (the
+        receiver can report it before receiving a battery update).
+        """
+        if not self.dongle:
+            return None
+        with self.lock:
+            if self._dongle_on is None:
+                self._dongle_on = self._dongle_probe()
+            if not self._dongle_on:
+                return None
+            self._raw_send((DONGLE_CMD_STATUS,))
+            sleep_ms(10)
+            reply = self._raw_read()
+        # Reject short/stale keyboard replies rather than treating their second
+        # byte (e.g. a profile number) as a battery percentage.
+        if len(reply) < 6 or reply[0] not in (0, 1) or reply[5] not in (0, 1):
+            return None
+        level = reply[1]
+        return level if 1 <= level <= 100 else None
+
     def _dongle_guard(self, want: str) -> None:
         """Mirror the official page's 2.4G handshake before a report.
 
@@ -1015,6 +1038,7 @@ class Keyboard:
             "vid": f"{self.info.vid:04x}",
             "pid": f"{self.info.pid:04x}",
             "path": self.info.path,
+            "battery": None,
         }
         try:
             result["deviceId"], result["usbVersion"] = self.get_identity()
@@ -1042,6 +1066,10 @@ class Keyboard:
             result["debounce"] = self.get_debounce()
         except Exception as exc:  # noqa: BLE001
             errors.append(f"debounce: {exc}")
+        try:
+            result["battery"] = self.get_battery()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"battery: {exc}")
         try:
             result["light"] = self.get_light()
         except Exception as exc:  # noqa: BLE001

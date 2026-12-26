@@ -242,6 +242,12 @@ function renderStatus(fillForms = true) {
   const s = state.status || {};
   const connected = !!s.connected;
   const transport = transportLabel(s);
+  const hasBattery = connected && transport === "2.4G"
+    && Number.isInteger(s.battery) && s.battery >= 1 && s.battery <= 100;
+  $("#statBattery").textContent = hasBattery ? `${s.battery}%` : "—";
+  $("#statBatteryFoot").textContent = !connected ? "not connected"
+    : transport === "USB" ? "not reported over cable"
+    : hasBattery ? "2.4G receiver" : "battery unavailable";
   const connBadge = $("#connBadge");
   connBadge.className = `conn ${connected ? "conn--on" : "conn--off"}`;
   $("#connText").textContent = connected

@@ -6,7 +6,7 @@ tests exercise it with a fake HID device so no hardware is touched.
 """
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from butler import core
 from butler.core import (DONGLE_CMD_POKE, DONGLE_CMD_STATUS, DONGLE_POKE_ARG,
@@ -60,6 +60,68 @@ def _keyboard(pid, dev):
 
 def _first_bytes(reports, value):
     return [r for r in reports if r[:1] == bytes([value])]
+
+
+class BatteryTests(unittest.TestCase):
+    def test_wired_battery_does_not_touch_hid(self):
+        for pid in (0x5056, 0x5002):
+            dev = FakeDevice(READY)
+            self.assertIsNone(_keyboard(pid, dev).get_battery())
+            self.assertEqual(dev.sent, [])
+
+    def test_receiver_battery_boundaries_and_raw_query(self):
+        for pid in core.DONGLE_PIDS:
+            for level in (1, 53, 100):
+                with self.subTest(pid=pid, level=level):
+                    dev = FakeDevice(bytes([0, level, 0, 0, 0, 1]) + bytes(58))
+                    kb = _keyboard(pid, dev)
+                    kb._dongle_on = True
+                    with patch("butler.core.sleep_ms"):
+                        self.assertEqual(kb.get_battery(), level)
+                    self.assertEqual(dev.sent, [bytes([DONGLE_CMD_STATUS]) + bytes(63)])
+
+    def test_battery_probes_only_once(self):
+        kb = _keyboard(0x5052, FakeDevice(bytes([1, 83, 0, 0, 0, 1]) + bytes(58)))
+        with patch("butler.core.sleep_ms"), \
+                patch.object(kb, "_dongle_probe", return_value=True) as probe:
+            self.assertEqual(kb.get_battery(), 83)
+            self.assertEqual(kb.get_battery(), 83)
+        probe.assert_called_once()
+
+    def test_unsupported_receiver_has_no_battery(self):
+        kb = _keyboard(0x5052, FakeDevice(NOT_READY))
+        with patch("butler.core.sleep_ms"):
+            self.assertIsNone(kb.get_battery())
+        self.assertFalse(kb._dongle_on)
+
+    def test_battery_rejects_missing_invalid_and_stale_replies(self):
+        replies = [b"", bytes([0, 53]), bytes(64),
+                   bytes([0, 101, 0, 0, 0, 1]) + bytes(58),
+                   bytes([0, 255, 0, 0, 0, 1]) + bytes(58),
+                   bytes([0x84, 1, 0, 0, 0, 1]) + bytes(58),
+                   bytes([0, 53, 0, 0, 0, 7]) + bytes(58)]
+        for reply in replies:
+            with self.subTest(reply=reply):
+                kb = _keyboard(0x5052, FakeDevice(reply))
+                kb._dongle_on = True
+                with patch("butler.core.sleep_ms"):
+                    self.assertIsNone(kb.get_battery())
+
+    def test_status_keeps_other_values_when_battery_io_fails(self):
+        kb = _keyboard(0x5052, FakeDevice(READY))
+        for name in ("get_rf_version", "get_oled_version", "get_profile",
+                     "get_report_rate", "get_debounce", "get_light",
+                     "get_side_light", "get_kb_option", "get_sleep"):
+            setattr(kb, name, Mock(return_value=None))
+        kb.get_identity = Mock(return_value=(3461, 124))
+        kb.get_battery = Mock(return_value=53)
+        self.assertEqual(kb.status()["battery"], 53)
+        kb.get_battery.side_effect = core.HidError("test battery failure")
+        status = kb.status()
+        self.assertIsNone(status["battery"])
+        self.assertTrue(status["connected"])
+        self.assertEqual(status["deviceId"], 3461)
+        self.assertIn("battery: test battery failure", status["errors"])
 
 
 class DongleTransportTests(unittest.TestCase):

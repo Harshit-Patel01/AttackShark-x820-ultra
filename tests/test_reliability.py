@@ -85,7 +85,7 @@ class ReliabilityTests(unittest.TestCase):
         keyboard.cmd = Mock(return_value=bytes(response))
         for name in ("get_rf_version", "get_oled_version", "get_profile",
                      "get_report_rate", "get_debounce", "get_light",
-                     "get_side_light", "get_kb_option", "get_sleep"):
+                     "get_side_light", "get_kb_option", "get_sleep", "get_battery"):
             setattr(keyboard, name, Mock(return_value=None))
         status = keyboard.status()
         self.assertEqual((status["deviceId"], status["usbVersion"]), (1, 2))

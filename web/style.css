@@ -1360,6 +1360,12 @@ input[type="color"]::-webkit-color-swatch { border: 0; }
 .closed-screen p { margin: 0; color: var(--muted); }
 
 /* ------------------------------------------------------------- responsive */
+@media (min-width: 1181px) {
+  .battery-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@media (min-width: 721px) and (max-width: 1180px) {
+  #page-overview .battery-stats .stat.card:last-child { grid-column: 1 / -1; border-right: 0; }
+}
 @media (max-width: 1280px) {
   .keys-layout { grid-template-columns: 1fr; }
   .key-panel { position: relative; top: 0; }

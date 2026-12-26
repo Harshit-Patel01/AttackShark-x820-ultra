@@ -553,6 +553,18 @@ On the vendor *collection* of the receiver (`0x5052`/`0x5006`) the keyboard is a
 - `0xF6 0x0A`: **read-side arm**, sent once after opening. Without it `canRead` never becomes 1 and no keyboard reply is ever queued.
 - `0xFC`: **fetch** the queued keyboard report. Decoded from the official stack: read = command → poll `0xF7` → when `canRead == 1`, send `0xFC`, then `HidD_GetFeature` returns the reply. Without `0xFC` the receiver keeps returning its own status frame.
 
+**Battery in Harmony:** `Keyboard.get_battery()` queries raw `0xF7` under the HID lock
+(probing/arming once if necessary), without fetching a queued report or changing configuration.
+It requires at least six payload bytes and boolean `canRead` / `canSend` fields at offsets
+0 / 5, then accepts byte 1 in `1..100`. Zero is conservatively treated as unavailable,
+since it may mean the receiver has no update; a genuine 0% cannot be distinguished.
+`GET /api/status` includes `battery` as an integer percentage or `null` (including cable,
+unsupported receiver or invalid reply). I/O errors leave it `null` and add a `battery: …`
+entry to `errors`. Overview displays it on existing status refreshes; there is no new
+polling loop or endpoint. No wired battery query or charging flag is known.
+The offset is documented from the existing receiver analysis; this UI integration and
+reply filtering have mocked coverage, not new hardware validation.
+
 Bulk reads (`0x8A` matrix, `0x8B` macros, `0x8C` colour map) are **not** served over the receiver: the official stack never requests them there, and the dongle answers with the status frame. `0x80` (RF version) is also unanswered; `0xAD` (OLED/flash) is answered.
 
 The streamed sync frames use their own channel and skip the `0xF7` poll: `0xFE 0x16` before every
