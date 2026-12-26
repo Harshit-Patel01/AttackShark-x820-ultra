@@ -40,8 +40,84 @@
 
 > **Version and startup (1.2.4):** the running version is served by `/api/meta` and `/api/ping`, shown in the sidebar footer and in Settings → Information. Settings → Startup is a **toggle button** (`aria-pressed`, green when on) that writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Harmony` = `"<exe>" --no-browser`, so the entry appears in Windows Task Manager → Startup apps; turning it off deletes the value, which removes the entry from that list completely. The command starts Harmony hidden (the server keeps the dynamic effects streaming) and launching Harmony again only brings the window back. When the stored command points at another copy, the state text says so (`stale`) and toggling it rewrites the entry.
 
+> **Dynamic recovery (local build updated, not released; 2026-12-19):** workers retain the selected stream across capture/HID failures and retry with 1–15 s backoff rather than exiting after a missing device. A scheduling gap over 5 s reopens capture and HID. WASAPI HRESULT failures now reach the worker, and the default output ID is checked every 2 s so Music flow follows an output change; no packets means silence, not a permanently reused FFT window. `_recover_effects` retries startup every 5 s without a browser (capture adoption attempts retain the 30 s cooldown), and can adopt a stream again after an unexpected worker exit. It makes no periodic HID queries while a stream is healthy or a static effect is selected. Recovery only reads the saved mode and resumes frames; it never writes lighting configuration or sleep settings. `/api/effects` includes `recovering`, reports 0 fps during recovery/pause, and Overview says **reconnecting automatically**. Reconnect avoids the engine/device lock inversion, cleanup belongs to the worker, and lighting changes are serialized with adoption. **135 tests pass with native HID access blocked.** With the user's permission, the running app was closed and `dist\Harmony\Harmony.exe` rebuilt locally; its embedded recovery modules and bundled UI were verified offline. The previous folder was backed up to `C:\Users\Harsh\AppData\Local\Temp\opencode\Harmony-before-recovery-20261219-121859`. The new app was left stopped; no keyboard commands, app launch or sleep/wake validation were performed. Version remains 1.2.4; no GitHub push or release. Ask before interacting with the user's keyboard or restarting the running app.
+
 **Date:** 2026-12-17  
-**Status:** v1.2.4 functional, tested against the physical keyboard.  
+
+> **Keyboard battery (2026-12-26):** Overview now shows `status.battery` from a locked
+> raw receiver `0xF7` query, byte 1, on existing status refreshes. Cable/unsupported
+> receivers, malformed replies and zero return `null` and show `—`; zero is treated
+> conservatively as unavailable, not confirmed to mean 0%. Reply checks require six
+> bytes and boolean readiness flags at offsets 0 and 5. I/O failures are reported in
+> status errors without losing the other settings. No charging state, wired query,
+> extra polling loop or keyboard configuration writes were added. Protocol basis:
+> existing §5 receiver analysis, not a new hardware capture. Hardware accuracy remains
+> unverified. Keep the pre-existing recovery changes intact.
+> Validation: 141 Python tests, `node tests/test_battery_ui.js`, Python compilation,
+> JavaScript syntax and `git diff --check` passed. With user approval, Harmony was
+> shut down through `/api/shutdown` and `tools/build_exe.ps1` rebuilt
+> `dist\Harmony\Harmony.exe`. Embedded battery methods and matching bundled UI were
+> verified offline. The app is left stopped; no hardware test commands were sent.
+> Previous build backup:
+> `C:\Users\Harsh\AppData\Local\Temp\opencode\Harmony-before-battery-20261226-121732`.
+
+> **Side-strip sync (2026-12-27, pending hardware validation):** research of the
+> live `qmk.top/js/index.BF4OrFlC.js` traced the exact YC3123 SG9045-B class to
+> its inherited `SIDE_LIGUT_LIST`: Music flow is **22**, Screen color **21**
+> (legacy Music 3 **20**, hidden in UI). Harmony's former list index **6** was
+> wrong. `SIDE_LIGHT_IDS` now separates sparse wire IDs from UI order; reads and
+> synthetic API responses use the wire IDs, Screen color clears flags, and side
+> speed remains uninverted. Side mode now offers Screen color and the notes no
+> longer claim music runs without Harmony. Both zones share the existing stream,
+> with vendor music-before-screen priority across changes and restart adoption;
+> matching sources use main speed, otherwise the selected zone's speed. Lighting
+> handlers serialize selection/write/cache updates. No new LED offset, capture
+> worker, firmware operation or internet dependency was introduced. Evidence and
+> user test checklist: `docs/SIDE_LIGHTING_RESEARCH.md`. Commit draft:
+> `docs/COMMIT_PLAN.md`. Do not commit until the user confirms hardware testing.
+> **1.2.5 build:** with explicit user permission, the running 1.2.4 app (PID
+> 12804) was shut down through `/api/shutdown` and the normal
+> `dist\Harmony\Harmony.exe` rebuilt using `tools/build_exe.ps1`. Backup:
+> `C:\Users\Harsh\AppData\Local\Temp\opencode\Harmony-before-1.2.5-20261227-042040`.
+> All **154 Python tests pass with HID construction/read/write/enumeration blocked**;
+> battery/side UI tests, JS syntax, compilation and diff checks pass.
+> Offline archive checks confirmed version 1.2.5, the sparse mode map, shared-source
+> resolver and matching bundled UI. No Harmony process remains running.
+> Version now comes from `butler.__version__` in both API/UI routes. User will launch
+> and hardware-test the new build. No commit, push, tag or GitHub release was made.
+> **IMPORTANT correction after failed user test (2026-12-27):** the side-sync
+> inference above is disproved for the user's hardware. With permission, GET
+> `/api/status` read PID 5052, **deviceId 3922**, usbVersion 264, main/side mode 21,
+> main screen stream 12 fps; the user saw the strip frozen. The v4 driver at
+> `https://qmk.top/v4/js/index.2c52dd80.js` maps 3922 to
+> `ry6602_sg_sg9045_c_3m_1k_rgb_kb`, main layout `Qi`, side layout `ei`.
+> Older 3461 uses side layout `Y`. **Both side layouts only offer 0..5.**
+> Generic inherited IDs 20..22 are not supported-feature evidence. Corrected source
+> removes them from selectable/writable side modes, rejects them before HID calls,
+> labels stored unsupported modes (`sideLight.supported=false`), and uses only main
+> selections for capture/adoption. No high-rate configuration-write emulation,
+> resets or automatic restoration. Ask user to choose a supported Side mode to
+> restore the strip. The running 1.2.5 build has NOT been replaced after this
+> correction; only read-only diagnostics were authorized. No commit or push.
+> Corrective-source validation: all 154 Python tests pass with native HID access
+> blocked, both JS renderer suites pass, and syntax/compilation/diff checks pass.
+> These tests verify capability restrictions and honest UI/API behavior, **not**
+> newly working side-strip music/screen animation.
+> **Corrective rebuild completed (2026-12-27):** user approved stopping/rebuilding.
+> Harmony PID 15000 was closed through `/api/shutdown`; `tools/build_exe.ps1`
+> rebuilt `dist\Harmony\Harmony.exe`. Offline archive checks verified version
+> 1.2.5, side modes 0..5, the unsupported-write guard and matching bundled UI.
+> The app is left stopped (zero Harmony processes). No lighting settings changed.
+> Backup:
+> `C:\Users\Harsh\AppData\Local\Temp\opencode\Harmony-before-side-correction-20261227-043257`.
+> Commit messages updated but no staging, commit, push or release performed.
+> **Release authorization (2026-12-27):** the user explicitly requested commit,
+> push and a new GitHub release. Implementation commits: recovery `1b5c876`,
+> battery `98dc5fb`, supported side-strip capabilities `e9d489e`; release preparation
+> is a separate commit. Tag/release: `v1.2.5`, asset `Harmony.zip`. Release notes
+> must retain the side-strip limitation and mocked-vs-hardware validation boundary.
+> No generated data, vendor bundle, build venv or executable is committed.
+**Status:** v1.2.5 approved for publication; native side sync is not supported.
 **For:** the next agent or collaborator who continues the project.
 
 ---
@@ -203,7 +279,7 @@ All routes are local and return JSON.
 | --- | --- | --- | --- |
 | GET | `/api/ping` | - | `{ok,app:"Harmony",version,pid}` (identifies the instance). |
 | GET | `/api/status` | — | Full keyboard state. |
-| GET | `/api/effects` | — | Dynamic effect state: `{enabled, available, mode, active, suspended, frames, fps, speed, level, bands/rgb}`. `mode`/`active` = `screen`, `music` or `null`. |
+| GET | `/api/effects` | — | Dynamic effect state: `{enabled, available, mode, active, suspended, recovering, frames, fps, speed, level, bands/rgb, error?}`. `mode`/`active` = `screen`, `music` or `null`; a recovering worker retains its mode, reports 0 fps, and retries automatically. |
 | POST | `/api/effects` | `{level?, speed?}` | Music sensitivity (`level` 0.25–2.0, default 1.0) and response speed (0–4). Returns the same state; no HID traffic. |
 | GET | `/api/connection` | - | Connection settings: `{mode, route, link}` (`mode` = `auto`/`direct`, `route` = always `direct`, `link` = `wired`/`wireless`/`unknown`). |
 | POST | `/api/connection` | `{mode}` | Switch between rescan and fail-fast, then reconnect; returns `{ok, mode, route, link, status}`. |

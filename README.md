@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.2.4-2ea44f?style=flat-square"></a>
+  <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest"><img alt="Release" src="https://img.shields.io/badge/release-v1.2.5-2ea44f?style=flat-square"></a>
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%2F11-0078D4?style=flat-square&logo=windows&logoColor=white">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
   <img alt="UI" src="https://img.shields.io/badge/UI-vanilla%20JS-F7DF1E?style=flat-square&logo=javascript&logoColor=black">
@@ -19,12 +19,14 @@
 
 
 
-Harmony is a lightweight, local alternative to the official driver for the **Attack Shark X820 Ultra** (also sold as the **AK820 Ultra**). It talks to the keyboard directly over USB HID — wired or through the **2.4G dongle** — and serves the interface from your own PC at `127.0.0.1`: no account, no cloud service, no telemetry and no background workers.
+Harmony is a lightweight, local alternative to the official driver for the **Attack Shark X820 Ultra** (also sold as the **AK820 Ultra**). It talks to the keyboard directly over USB HID — wired or through the **2.4G dongle** — and serves the interface from your own PC at `127.0.0.1`: no account, no cloud service, no telemetry and no vendor services.
 
 > [!TIP]
 > If you only want to use the app, download the latest release, extract the folder and run `Harmony.exe`. Python is not required.
 
 ## Download
+
+**Harmony 1.2.5.** See [release notes](CHANGELOG.md) for changes and validation limits.
 
 <p align="center">
   <a href="https://github.com/Harshit-Patel01/AttackShark-x820-ultra/releases/latest/download/Harmony.zip"><img alt="Download Harmony" src="https://img.shields.io/badge/Download-Harmony%20for%20Windows-2ea44f?style=for-the-badge&logo=windows&logoColor=white"></a>
@@ -192,6 +194,8 @@ Drag an image or GIF. Harmony scales it to 128×128, converts it to RGB565 and s
 # Quick checks
 python -m compileall -q butler run.py tools
 node --check web\app.js
+node tests/test_battery_ui.js
+node tests/test_side_lighting_ui.js
 python -m unittest discover -s tests -v
 
 # Development server
