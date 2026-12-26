@@ -301,7 +301,8 @@
               <span>Side mode</span>
               <select id="sideMode"></select>
             </label>
-            <p id="sideMusicNote" class="music-note hidden">This is a firmware sync slot: the strip animates it on its own with Harmony closed.</p>
+            <p id="sideMusicNote" class="music-note hidden">Unsupported side-strip mode reported. Choose a supported Side mode to restore normal lighting.</p>
+            <p class="muted">This model supports Off, Always on, Breath, Neon, Wave and Snake on the side strip. Music flow and Screen color are available for the keys only.</p>
             <div class="actions">
               <button id="sideReset" class="ghost">Read from keyboard</button>
             </div>
@@ -309,14 +310,14 @@
 
           <div class="side-lighting-right">
             <div class="field-row">
-              <label class="field color-field">
+              <label class="field color-field" id="sideColorField">
                 <span>Color</span>
                 <span class="color-wrap">
                   <input type="color" id="sideColor" value="#ffffff">
                   <input type="text" id="sideColorHex" class="mono" value="#FFFFFF" maxlength="7" spellcheck="false">
                 </span>
               </label>
-              <label class="field check-field">
+              <label class="field check-field" id="sideDazzleField">
                 <span>Rainbow (Dazzle)</span>
                 <input type="checkbox" id="sideDazzle">
                 <span class="check-ui"></span>
@@ -324,11 +325,11 @@
             </div>
 
             <div class="field-row">
-              <label class="field">
+              <label class="field" id="sideBrightField">
                 <span>Brightness <output id="sideBrightOut">4</output> / 4</span>
                 <input type="range" id="sideBright" min="0" max="4" step="1" value="4">
               </label>
-              <label class="field">
+              <label class="field" id="sideSpeedField">
                 <span>Speed <output id="sideSpeedOut">2</output> / 4</span>
                 <input type="range" id="sideSpeed" min="0" max="4" step="1" value="2">
               </label>

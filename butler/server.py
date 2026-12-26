@@ -19,8 +19,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import __version__
 from .core import (Keyboard, HidError, LIGHT_LABELS, LIGHT_MODES,
-                   MACRO_BYTES, MACRO_SLOTS, REPORT_RATES, SIDE_LIGHT_MODES,
+                   MACRO_BYTES, MACRO_SLOTS, REPORT_RATES, SIDE_LIGHT_INDEX, SIDE_LIGHT_MODES,
                    SYSTEMS, find_keyboard)
 from .dynamics import EffectsEngine, EffectsUnavailable
 
@@ -32,7 +33,7 @@ else:
     ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 
-VERSION = "1.2.4"
+VERSION = __version__
 
 # --------------------------------------------------------------- Windows startup
 # Per-user Run key: the entry shows up in Task Manager → Startup apps as
@@ -408,6 +409,20 @@ def dynamic_mode_for(mode: str) -> str | None:
     return DYNAMIC_MODES.get(mode)
 
 
+def _dynamic_selection(section: dict | None) -> tuple[str | None, int]:
+    """Use the main-key source only: this model has no side-strip sync slots."""
+    if not isinstance(section, dict):
+        return None, 2
+    source = dynamic_mode_for(section.get("mode", ""))
+    if source is None:
+        return None, 2
+    try:
+        speed = max(0, min(4, int(section.get("speed", 2))))
+    except (TypeError, ValueError):
+        speed = 2
+    return source, speed
+
+
 # A dynamic effect survives a Harmony restart: the keyboard keeps the slot
 # selected, but the frames were streamed by the previous process, so the keys
 # sit on a frozen frame until the effect is picked again. Adoption is retried,
@@ -427,20 +442,7 @@ def _adopt_dynamic_effect(status: dict | None) -> str | None:
         return None
     if EFFECTS.active:
         return None
-    mode = None
-    speed = 2
-    for section_name in ("light", "sideLight"):
-        section = status.get(section_name)
-        if not isinstance(section, dict):
-            continue
-        found = dynamic_mode_for(section.get("mode", ""))
-        if found:
-            mode = found
-            try:
-                speed = int(section.get("speed", speed))
-            except (TypeError, ValueError):
-                pass
-            break
+    mode, speed = _dynamic_selection(status.get("light"))
     if mode is None:
         return None
     now = time.monotonic()
@@ -526,10 +528,11 @@ def _light_from_body(mode: str, body: dict, rgb: int) -> dict:
 
 
 def _side_light_from_body(mode: str, body: dict, rgb: int) -> dict:
-    """Side-strip twin of :func:`_light_from_body` (Music flow on the strip)."""
-    idx = SIDE_LIGHT_MODES.index(mode) if mode in SIDE_LIGHT_MODES else 0
+    """Side-strip twin of :func:`_light_from_body`, using firmware mode IDs."""
+    idx = SIDE_LIGHT_INDEX.get(mode, 0)
     return {
         "mode": mode,
+        "supported": mode in SIDE_LIGHT_MODES,
         "label": LIGHT_LABELS.get(mode, mode),
         "modeIndex": idx,
         "brightness": max(0, min(4, int(body.get("brightness", 4)))),
@@ -701,7 +704,8 @@ class Handler(BaseHTTPRequestHandler):
                     "version": VERSION,
                     "lightModes": [{"name": n, "label": LIGHT_LABELS.get(n, n)}
                                   for n in LIGHT_MODES if n != "LightMusicFollow3"],
-                    "sideLightModes": [{"name": n, "label": LIGHT_LABELS.get(n, n)} for n in SIDE_LIGHT_MODES],
+                    "sideLightModes": [{"name": n, "label": LIGHT_LABELS.get(n, n)}
+                                       for n in SIDE_LIGHT_MODES if n != "LightMusicFollow3"],
                     "reportRates": REPORT_RATES,
                     "systems": list(SYSTEMS.keys()),
                 })
@@ -882,16 +886,20 @@ class Handler(BaseHTTPRequestHandler):
         DEV.call(lambda kb: kb.set_key_group(profile, idx, group, layer), write=True)
         return {"ok": True}
 
-    def _other_dynamic(self, key: str) -> str | None:
+    def _light_stream(self, key: str, body: dict) -> tuple[str | None, int]:
         status = getattr(DEV, "last_status", None)
         if not isinstance(status, dict):
-            return None
-        section = status.get(key)
-        if not isinstance(section, dict):
-            return None
-        return dynamic_mode_for(section.get("mode", ""))
+            status = {}
+        desired = {**status, key: body}
+        return _dynamic_selection(desired.get("light"))
 
     def _set_light(self, body: dict) -> dict:
+        # Include source selection and cached-state update in the same lighting
+        # transaction: concurrent main/side requests must see each other's result.
+        with DEV.lock:
+            return self._apply_light(body)
+
+    def _apply_light(self, body: dict) -> dict:
         rgb = body.get("rgb", 0xFFFFFF)
         if isinstance(rgb, str):
             rgb = int(rgb.lstrip("#"), 16)
@@ -903,11 +911,11 @@ class Handler(BaseHTTPRequestHandler):
         keep_color = bool(body.get("keepColor"))
         mode = body.get("mode", "LightAlwaysOn")
         dynamic = dynamic_mode_for(mode)
-        target = dynamic or self._other_dynamic("sideLight")
-        if dynamic:
+        target, stream_speed = self._light_stream("light", {**body, "mode": mode})
+        if target:
             # The firmware's Speed value does not reach Harmony's own frame
             # stream, so map it onto the music response (slow <-> smooth).
-            EFFECTS.set_speed(int(body.get("speed", 2)))
+            EFFECTS.set_speed(stream_speed)
 
         def write(kb):
             used = int(rgb)
@@ -984,15 +992,22 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "data": base64.b64encode(edited).decode("ascii"), "light": light}
 
     def _set_side_light(self, body: dict) -> dict:
+        with DEV.lock:
+            return self._apply_side_light(body)
+
+    def _apply_side_light(self, body: dict) -> dict:
+        mode = body.get("mode", "LightAlwaysOn")
+        if mode not in SIDE_LIGHT_MODES:
+            raise ValueError("Unsupported side light mode. Music flow and Screen color "
+                             "are not supported on the X820 Ultra side strip. "
+                             "Choose Off, Always on, Breath, Neon, Wave or Snake.")
         rgb = body.get("rgb", 0xFFFFFF)
         if isinstance(rgb, str):
             rgb = int(rgb.lstrip("#"), 16)
         keep_color = bool(body.get("keepColor"))
-        mode = body.get("mode", "LightAlwaysOn")
-        dynamic = dynamic_mode_for(mode)
-        target = dynamic or self._other_dynamic("light")
-        if dynamic:
-            EFFECTS.set_speed(int(body.get("speed", 2)))
+        target, stream_speed = self._light_stream("sideLight", {**body, "mode": mode})
+        if target:
+            EFFECTS.set_speed(stream_speed)
 
         def write(kb):
             used = int(rgb)
@@ -1017,12 +1032,9 @@ class Handler(BaseHTTPRequestHandler):
             used = DEV.call(write, write=True)
             if not isinstance(used, int):
                 used = int(rgb)
-            if dynamic:
-                side_light = _side_light_from_body(mode, body, used)
-            else:
-                side_light = _read_or_describe(
-                    lambda kb: kb.get_side_light(),
-                    lambda: _side_light_from_body(mode, body, used))
+            side_light = _read_or_describe(
+                lambda kb: kb.get_side_light(),
+                lambda: _side_light_from_body(mode, body, used))
         _remember_color(DEV, "sideLight", used)
         if isinstance(getattr(DEV, "last_status", None), dict):
             DEV.last_status["sideLight"] = side_light

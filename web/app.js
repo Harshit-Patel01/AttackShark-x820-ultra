@@ -290,7 +290,8 @@ function renderStatus(fillForms = true) {
   $("#statFirmware").textContent = fw ? `v${fwText}` : "—";
   $("#statScreen").textContent = "128 × 128";
   $("#statLight").textContent = s.light?.label || "—";
-  $("#statSideLight").textContent = s.sideLight?.label || "—";
+  $("#statSideLight").textContent = s.sideLight?.supported === false
+    ? `${s.sideLight.label || s.sideLight.mode} (unsupported)` : (s.sideLight?.label || "—");
 
   $("#statusStamp").textContent = new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
   $("#kvProduct").textContent = s.product || "—";
@@ -502,6 +503,19 @@ function bindLightingTabs() {
   });
 }
 
+function setSideModeValue(select, data) {
+  select.querySelectorAll("option[data-unsupported]").forEach((option) => option.remove());
+  if (![...select.options].some((option) => option.value === data.mode)) {
+    const unsupported = document.createElement("option");
+    unsupported.value = data.mode;
+    unsupported.textContent = `${data.label || data.mode} (unsupported side mode)`;
+    unsupported.disabled = true;
+    unsupported.dataset.unsupported = "true";
+    select.add(unsupported);
+  }
+  select.value = data.mode;
+}
+
 function setLightForm(prefix, data) {
   if (!data) return;
   const isSide = prefix === "side";
@@ -516,7 +530,7 @@ function setLightForm(prefix, data) {
   const speedOut = isSide ? $("#sideSpeedOut") : $("#mainSpeedOut");
   const rawSel = isSide ? "#sideLightRaw" : "#mainLightRaw";
 
-  modeSel.value = data.mode;
+  if (isSide) setSideModeValue(modeSel, data); else modeSel.value = data.mode;
   color.value = rgbIntToHex(data.rgb);
   hex.value = rgbIntToHex(data.rgb).toUpperCase();
   bright.value = data.brightness ?? 4;
@@ -552,9 +566,13 @@ function updateLightPreview(prefix) {
   const preview = isSide ? $("#sidePreview") : $("#mainPreview");
 
   const note = $(isSide ? "#sideMusicNote" : "#mainMusicNote");
-  const musicMode = mode === "LightMusicFollow2";
+  const musicMode = modeIsMusic(mode);
+  const unsupportedSideSync = isSide && (musicMode || mode === "LightScreenColor");
   if (isSide) {
-    note.classList.toggle("hidden", !musicMode);
+    note.classList.toggle("hidden", !unsupportedSideSync);
+    if (unsupportedSideSync) {
+      note.textContent = "The keyboard reports a sync mode, but this model does not support Music flow or Screen color on the side strip. Choose a supported Side mode to restore normal lighting.";
+    }
   } else {
     const special = mode === "LightScreenColor"
       ? "Screen color mirrors the display: Harmony captures the screen and streams its average colour; without the stream the keyboard shows a dim white frame."
@@ -565,7 +583,7 @@ function updateLightPreview(prefix) {
     if (special) note.textContent = special;
   }
 
-  const family = LIGHT_PREVIEW[mode] || "fixed";
+  const family = unsupportedSideSync ? "fixed" : (LIGHT_PREVIEW[mode] || "fixed");
   preview.dataset.effect = family;
   preview.style.setProperty("--preview", mode === "LightUserPicture" ? "#00c8c8" : color);
   const brightness = Math.max(0, Math.min(4, Number(brightInput.value) || 0));
@@ -575,10 +593,19 @@ function updateLightPreview(prefix) {
   const speed = Math.max(0, Math.min(4, Number(speedInput.value) || 0));
   preview.style.setProperty("--duration", `${Math.max(0.1, (5.5 - speed) / scale)}s`);
 
-  const names = LIGHT_OPTION_LABELS[mode];
-  renderVariantButtons(prefix, names);
+  const names = unsupportedSideSync ? undefined : LIGHT_OPTION_LABELS[mode];
+  renderVariantButtons(prefix, unsupportedSideSync ? [] : names);
 
-  if (isSide) return;
+  if (isSide) {
+    $("#sideColorField")?.classList.toggle("is-dimmed",
+      unsupportedSideSync || ["LightOff", "LightNeon"].includes(mode));
+    $("#sideDazzleField")?.classList.toggle("is-dimmed", mode === "LightOff" || unsupportedSideSync);
+    $("#sideBrightField")?.classList.toggle("is-dimmed", mode === "LightOff" || unsupportedSideSync);
+    $("#sideSpeedField")?.classList.toggle("is-dimmed",
+      unsupportedSideSync || ["LightOff", "LightAlwaysOn"].includes(mode));
+    $("#sideOptionField")?.classList.toggle("is-dimmed", unsupportedSideSync || !names);
+    return;
+  }
 
   $("#previewMessage").textContent = LIGHT_PREVIEW_NOTES[family] || PREVIEW_DEFAULT_MESSAGE;
   // Sync effect chip selection & dim controls that do not apply to this mode
@@ -922,7 +949,9 @@ function bindLightForm(prefix, resetBtn) {
       if (state.status) {
         if (isSide) state.status.sideLight = light; else state.status.light = light;
         $("#statLight").textContent = state.status.light?.label || "—";
-        $("#statSideLight").textContent = state.status.sideLight?.label || "—";
+        $("#statSideLight").textContent = state.status.sideLight?.supported === false
+          ? `${state.status.sideLight.label || state.status.sideLight.mode} (unsupported)`
+          : (state.status.sideLight?.label || "—");
       }
       if (data.effects) renderEffects(data.effects);
       rawOut.dataset.state = "sent";

@@ -41,9 +41,10 @@ Harmony is a lightweight, local alternative to the official driver for the **Att
 
 | Module | What it does |
 | --- | --- |
-| **Overview** | Model, firmware, active profile, polling rate, debounce, main/side lighting, HID path and the connection mode. |
+| **Overview** | Model, firmware, active profile, polling rate, debounce, main/side lighting, HID path, connection mode and keyboard battery percentage (2.4G only). |
 | **Lighting** | All firmware effects, brightness (0–4), speed, color, *dazzle* and variant/direction. Every change is written to the keyboard immediately. |
 | **Dynamic effects** | Screen color and Music flow, animated by Harmony itself: it captures the screen and the system audio and streams the frames to the keyboard. No service in between, and the effect you left on resumes when Harmony starts again. |
+| **Side strip** | Off, Always on, Breath, Neon, Wave and Snake. This model's side strip does not expose native Music flow or Screen color support. |
 | **Per-key color** | Editor over the real 80-key layout; Harmony reads the current map, verifies the write and enables the custom colour mode. |
 | **Screen** | 128×128 images and GIFs, fit/rotation, 60 frames, shared bounding box, clock and page playback mode. |
 | **Keys** | Remap a key, combo or macro per profile/layer, capture a physical key and protect the Fn key. |
@@ -142,6 +143,7 @@ The tab is split into **Keyboard effects** and **Per-key color**.
 - **Brightness** goes from 0 to 4. The firmware has no level 5; the official driver clamps every effect to 4 as well.
 - **Variant / direction** is a row of buttons with the firmware options for the current effect (Wave → Right / Left / Down / Up, Music flow → Upright / Separate / Intersect, and so on). Music flow defaults to Intersect.
 - **Side strip:** the same controls for the LED strip, with a segmented preview.
+- **Side-strip limitation:** the vendor's model-specific layouts for device IDs **3461** and **3922** expose only the six effects above. Music flow and Screen color work on the keys, not the side strip. The first 1.2.5 test build incorrectly exposed generic sync modes; these could read back as selected while the strip stayed frozen. Corrected source rejects those writes and marks stored unsupported modes clearly. Choose a supported Side mode to restore normal strip lighting; Harmony does not automatically overwrite your settings.
 - **Dynamic effects:** picking **Screen color** or **Music flow** writes the firmware effect over HID and starts Harmony's own frame stream. There is no Start/Stop button and no external service: Harmony captures the screen or the audio and writes the frames. Picking any other effect stops the stream. If a capture source cannot be opened, the **Dynamic effects** row on Overview shows the reason and the slot stays idle (dim white frame or static bars).
 - **Per-key color:** reads the current map, lets you paint over the layout and verifies the read-back before enabling custom mode.
 

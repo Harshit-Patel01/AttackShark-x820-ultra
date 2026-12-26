@@ -51,9 +51,19 @@ LIGHT_LABELS = {
     "LightUserColor": "User color",
 }
 
-SIDE_LIGHT_MODES = ["LightOff", "LightAlwaysOn", "LightBreath", "LightNeon",
-                    "LightWave", "LightSnake", "LightMusicFollow2"]
-SIDE_LIGHT_INDEX = {name: i for i, name in enumerate(SIDE_LIGHT_MODES)}
+# Model-specific sideLightLayout for X820 IDs 3461 and 3922 exposes ONLY 0..5.
+# Generic base-class IDs 20..22 can be stored/read back without being rendered.
+SIDE_LIGHT_IDS = {
+    0: "LightOff", 1: "LightAlwaysOn", 2: "LightBreath", 3: "LightNeon",
+    4: "LightWave", 5: "LightSnake",
+}
+SIDE_LIGHT_MODES = list(SIDE_LIGHT_IDS.values())
+SIDE_LIGHT_INDEX = {name: idx for idx, name in SIDE_LIGHT_IDS.items()}
+# Decode previously written unsupported settings honestly; never offer/write them.
+SIDE_LIGHT_READ_IDS = {
+    **SIDE_LIGHT_IDS, 20: "LightMusicFollow3", 21: "LightScreenColor",
+    22: "LightMusicFollow2",
+}
 
 REPORT_RATES = [8000, 4000, 2000, 1000, 500, 250, 125]
 REPORT_RATE_INDEX = {rate: i for i, rate in enumerate(REPORT_RATES)}
@@ -629,19 +639,21 @@ class Keyboard:
 
     @staticmethod
     def _parse_side_light(r: bytes) -> dict[str, Any] | None:
-        if not r or r[0] != 136:
+        if len(r) < 9 or r[0] != 136:
             return None
         idx = r[1]
-        name = SIDE_LIGHT_MODES[idx] if idx < len(SIDE_LIGHT_MODES) else f"Mode {idx}"
+        name = SIDE_LIGHT_READ_IDS.get(idx, f"Mode {idx}")
         return {
             "mode": name,
+            "supported": idx in SIDE_LIGHT_IDS,
             "label": LIGHT_LABELS.get(name, name),
             "modeIndex": idx,
             "speed": r[2],
             "brightness": r[3],
             "option": r[4] >> 4,
             "rgb": rgb_to_num(r[5], r[6], r[7]),
-            "dazzle": (r[4] & 0x0F) == (0 if name == "LightMusicFollow2" else DAZZLE),
+            "dazzle": (r[4] & 0x0F) == (
+                0 if name in ("LightMusicFollow2", "LightMusicFollow3") else DAZZLE),
             "raw": r[:9].hex(" "),
         }
 
@@ -660,18 +672,19 @@ class Keyboard:
     def set_side_light(self, mode: str | int, brightness: int = 4, speed: int = 2,
                        rgb: int = 0xFFFFFF, dazzle: bool = False,
                        option: int = 0) -> bool:
-        idx = SIDE_LIGHT_INDEX[mode] if isinstance(mode, str) else int(mode)
-        if idx < 0 or idx >= len(SIDE_LIGHT_MODES):
-            raise ValueError("Invalid side light mode")
+        idx = SIDE_LIGHT_INDEX.get(mode, -1) if isinstance(mode, str) else int(mode)
+        if idx not in SIDE_LIGHT_IDS:
+            raise ValueError("Unsupported side light mode. X820 Ultra side lighting "
+                             "supports Off, Always on, Breath, Neon, Wave and Snake; "
+                             "Music flow and Screen color are main-key effects only.")
         bright = max(0, min(4, int(brightness)))
         spd = max(0, min(MAX_SPEED, int(speed)))
         opt = max(0, min(15, int(option)))
         n = idx
         mode_byte = (opt << 4) | (DAZZLE if dazzle else NORMAL)
-        if SIDE_LIGHT_MODES[idx] == "LightNeon":
+        name = SIDE_LIGHT_IDS[idx]
+        if name == "LightNeon":
             mode_byte = 8
-        elif SIDE_LIGHT_MODES[idx] == "LightMusicFollow2":
-            mode_byte = (opt << 4) | (0 if dazzle else 4)
         r, g, b = num_to_rgb(rgb)
         e = bytearray(9)
         e[0] = 8

@@ -729,7 +729,7 @@ class AutoResumeTests(unittest.TestCase):
         self.assertEqual(mode, "music")
         self.assertEqual(started, [("music", 3)])
 
-    def test_screen_color_on_the_side_light_is_resumed(self):
+    def test_unsupported_side_screen_mode_does_not_start_capture(self):
         from butler import server
         started = []
         with patch.object(server, "EFFECTS", self._engine(started)), \
@@ -739,8 +739,8 @@ class AutoResumeTests(unittest.TestCase):
                 "light": {"mode": "LightAlwaysOn", "speed": 1},
                 "sideLight": {"mode": "LightScreenColor", "speed": 4},
             })
-        self.assertEqual(mode, "screen")
-        self.assertEqual(started, [("screen", 4)])
+        self.assertIsNone(mode)
+        self.assertEqual(started, [])
 
     def test_a_static_effect_is_left_alone(self):
         from butler import server

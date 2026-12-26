@@ -16,7 +16,7 @@ class ReliabilityTests(unittest.TestCase):
                 response = bytes([135, mode, 4, 4, low, 20, 30, 40, 0])
                 self.assertEqual(Keyboard._parse_light(response)["dazzle"], expected)
         for low, expected in ((0, True), (4, False)):
-            response = bytes([136, 6, 1, 4, low, 20, 30, 40, 0])
+            response = bytes([136, 22, 1, 4, low, 20, 30, 40, 0])
             self.assertEqual(Keyboard._parse_side_light(response)["dazzle"], expected)
 
     def test_read_reconnects_once(self):

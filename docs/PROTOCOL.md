@@ -173,7 +173,7 @@ resp[4] = option<<4 | extra
 resp[5..7] = r, g, b
 ```
 
-For the music modes, the lower nibble `0` means Dazzle active and `4` means disabled; it also applies to the side light. In those modes, and in `LightScreenColor` / `LightUserPicture`, the lower nibble is a flag, not a "common colour" index: `4` happens to be the cyan index, so a parser that maps it would report Music flow as cyan instead of the stored RGB. `LightUserPicture` also stores the fixed `(0, 200, 200)` placeholder, so Harmony remembers the last real colour per light (`DeviceManager.last_colors`) and uses it when `keepColor` is sent while that mode is active. These modes are firmware effects, but the sync slots **need a frame stream** to animate (see section 4.13).
+For the music modes, the lower nibble `0` means Dazzle active and `4` means disabled. In those modes, and in `LightScreenColor` / `LightUserPicture`, the lower nibble is a flag, not a "common colour" index: `4` happens to be the cyan index, so a parser that maps it would report Music flow as cyan instead of the stored RGB. `LightUserPicture` also stores the fixed `(0, 200, 200)` placeholder, so Harmony remembers the last real colour per light (`DeviceManager.last_colors`) and uses it when `keepColor` is sent while that mode is active. These modes are firmware effects, but the sync slots **need a frame stream** to animate (see section 4.13).
 
 The user confirmed that "Music Follow" works with the official driver. The driver's sync path animates the two slots from a 42-band audio spectrum (`0x0D`) and the screen's average colour (`0x0E`); in Harmony both streams are produced locally (section 4.13). The USB compatibility indicator (`0x8F`, byte 11) was read as `1` on this device.
 
@@ -185,11 +185,36 @@ Write (`Bit8`):
 [0x08, mode, speed, brightness, option<<4 | extra, r, g, b]
 ```
 
-Modes: `0=Off`, `1=AlwaysOn`, `2=Breath`, `3=Neon`, `4=Wave`, `5=Snake`, `6=MusicFollow2`.
+**Model-supported modes:** `0=Off`, `1=AlwaysOn`, `2=Breath`, `3=Neon`,
+`4=Wave`, `5=Snake`. `Neon` forces `extra=8`. Side speed at byte 2 is
+**not inverted**, unlike main lighting.
 
-`Neon` forces `extra=8`; `MusicFollow2` uses `option<<4 | (dazzle ? 0 : 4)`.
+The generic driver base class also names IDs 20/21/22, but the X820 Ultra's
+**model-specific** `sideLightLayout` does not offer these modes. The first 1.2.5
+test build incorrectly promoted that generic table into a capability claim.
+After the user reported a frozen strip, an authorized read-only status query
+identified hardware **3922** (SG9045-C / RY6602), not the older 3461 (SG9045-B /
+YC3123). In the live [v4 driver bundle](https://qmk.top/v4/js/index.2c52dd80.js),
+ID 3922 selects side layout `ei`, and ID 3461 selects `Y`; both contain only 0..5.
+Their main-light layouts offer Music flow and Screen color.
 
-Read `0x88`: same format as the write (the speed is not inverted).
+Observed over receiver PID `5052`: main raw `87 15 03 04 00 ff 44 00 00`,
+side raw `88 15 02 04 00 d6 d4 8f 00`, with the main screen worker at 12 fps.
+The user saw the side strip frozen. **A stored/read-back mode ID is not proof
+that the strip renders that mode.**
+
+Corrected code only exposes/writes side IDs 0..5 and rejects other modes before
+any hardware or stream changes. Read `0x88` still decodes stored 20/21/22 for
+diagnostics, with `sideLight.supported=false`; valid 0..5 return `true`.
+`modeIndex` remains the raw firmware value. Short replies are rejected.
+The UI identifies unsupported stored modes instead of silently selecting another.
+Only main-key selections start/adopt dynamic capture; changing the strip to a
+supported mode preserves a main-key stream.
+
+No known verified side-stream command or LED offset was found. Software emulation
+would require a safe volatile update path; do not repeatedly send potentially
+persistent `0x08` configuration writes as a workaround. No automatic reset or
+restoration write is performed. See [corrected research](SIDE_LIGHTING_RESEARCH.md).
 
 ### 4.6 Sleep
 
